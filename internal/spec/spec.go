@@ -1,0 +1,520 @@
+// Package spec decodes and validates cbuild's declarative image specification.
+package spec
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"path"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Spec struct {
+	Name        string            `yaml:"name"`
+	Image       string            `yaml:"image"`
+	Vars        map[string]string `yaml:"vars"`
+	Contents    Contents          `yaml:"contents"`
+	Accounts    Accounts          `yaml:"accounts"`
+	Paths       []Path            `yaml:"paths"`
+	Environment map[string]string `yaml:"environment"`
+	WorkDir     string            `yaml:"work-dir"`
+	Ports       []string          `yaml:"ports"`
+	Entrypoint  []string          `yaml:"entrypoint"`
+	Cmd         []string          `yaml:"cmd"`
+}
+type Contents struct {
+	Repositories []string `yaml:"repositories"`
+	Keyring      []string `yaml:"keyring"`
+	Packages     []string `yaml:"packages"`
+	Builds       []Build  `yaml:"builds"`
+}
+type Build struct {
+	Name        string            `yaml:"name"`
+	WorkDir     string            `yaml:"work-dir"`
+	Environment map[string]string `yaml:"environment"`
+	Contents    BuildContents     `yaml:"contents"`
+	Pipeline    []Step            `yaml:"pipeline"`
+	Outputs     []Output          `yaml:"outputs"`
+}
+type BuildContents struct {
+	Packages []string `yaml:"packages"`
+	Files    []Source `yaml:"files"`
+}
+type Source struct {
+	URL      string `yaml:"url"`
+	Checksum string `yaml:"checksum"`
+	Path     string `yaml:"path"`
+	UID      int    `yaml:"uid"`
+	GID      int    `yaml:"gid"`
+}
+type Step struct {
+	Name     string    `yaml:"name"`
+	Runs     string    `yaml:"runs"`
+	Network  bool      `yaml:"network"`
+	Caches   []Cache   `yaml:"caches"`
+	CacheKey *CacheKey `yaml:"cache-key"`
+	Outputs  []Output  `yaml:"outputs"`
+}
+type Cache struct {
+	Path string `yaml:"path"`
+}
+type CacheKey struct {
+	Files    []string `yaml:"files"`
+	Globs    []string `yaml:"globs"`
+	Vars     []string `yaml:"vars"`
+	Packages []string `yaml:"packages"`
+}
+type Output struct {
+	Source string `yaml:"source"`
+	Target string `yaml:"target"`
+	UID    int    `yaml:"uid"`
+	GID    int    `yaml:"gid"`
+}
+type Accounts struct {
+	RunAs  string  `yaml:"run-as"`
+	Users  []User  `yaml:"users"`
+	Groups []Group `yaml:"groups"`
+}
+type User struct {
+	Name string `yaml:"name"`
+	UID  int    `yaml:"uid"`
+	GID  int    `yaml:"gid"`
+}
+type Group struct {
+	Name    string   `yaml:"name"`
+	GID     int      `yaml:"gid"`
+	Members []string `yaml:"members"`
+}
+type Path struct {
+	Type    string `yaml:"type"`
+	Path    string `yaml:"path"`
+	Content string `yaml:"content"`
+	UID     int    `yaml:"uid"`
+	GID     int    `yaml:"gid"`
+	Mode    string `yaml:"mode"`
+}
+
+// Decode strictly rejects unknown YAML keys and trailing documents.
+func Decode(data []byte) (*Spec, error) {
+	d := yaml.NewDecoder(bytes.NewReader(data))
+	d.KnownFields(true)
+	var s Spec
+	if err := d.Decode(&s); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("expected one YAML document")
+	}
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var accountName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
+var interpolation = regexp.MustCompile(`\$\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+func (s *Spec) Validate() error {
+	return s.validate(true)
+}
+
+func (s *Spec) validate(allowTemplates bool) error {
+	if s.Name == "" || s.Image == "" {
+		return fmt.Errorf("name and image are required")
+	}
+	for k := range s.Vars {
+		if !varName.MatchString(k) {
+			return fmt.Errorf("invalid variable name %q", k)
+		}
+	}
+	if err := validateEnvironment(s.Environment); err != nil {
+		return err
+	}
+	for _, repository := range s.Contents.Repositories {
+		if err := validateHTTPS(repository, allowTemplates); err != nil {
+			return fmt.Errorf("repository: %w", err)
+		}
+	}
+	for _, key := range s.Contents.Keyring {
+		if err := validateHTTPS(key, allowTemplates); err != nil {
+			return fmt.Errorf("keyring: %w", err)
+		}
+	}
+	if err := validateAccounts(s.Accounts, allowTemplates); err != nil {
+		return err
+	}
+	for _, port := range s.Ports {
+		if allowTemplates && interpolation.MatchString(port) {
+			continue
+		}
+		parts := strings.Split(port, "/")
+		if len(parts) != 2 || parts[1] != "tcp" && parts[1] != "udp" {
+			return fmt.Errorf("invalid port %q", port)
+		}
+		n, err := strconv.Atoi(parts[0])
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("invalid port %q", port)
+		}
+	}
+	buildNames := map[string]bool{}
+	for _, b := range s.Contents.Builds {
+		if b.Name == "" || buildNames[b.Name] {
+			return fmt.Errorf("build names must be nonempty and unique: %q", b.Name)
+		}
+		buildNames[b.Name] = true
+		for _, f := range b.Contents.Files {
+			if err := validOwnership(f.UID, f.GID); err != nil {
+				return fmt.Errorf("build %q source ownership: %w", b.Name, err)
+			}
+			if !strings.HasPrefix(f.URL, "git+https://") {
+				return fmt.Errorf("build %q source must use HTTPS Git", b.Name)
+			}
+			ref := ""
+			if i := strings.LastIndexByte(f.URL, '#'); i >= 0 {
+				ref = f.URL[i+1:]
+			}
+			if allowTemplates && interpolation.MatchString(ref) && ref == f.Checksum {
+				if err := absPath(f.Path, allowTemplates); err != nil {
+					return fmt.Errorf("build %q source path: %w", b.Name, err)
+				}
+				continue
+			}
+			sum, err := hex.DecodeString(f.Checksum)
+			if (len(sum) != 20 && len(sum) != 32) || err != nil || ref != f.Checksum {
+				return fmt.Errorf("build %q source must be a pinned git URL with checksum", b.Name)
+			}
+			if err := absPath(f.Path, allowTemplates); err != nil {
+				return fmt.Errorf("build %q source path: %w", b.Name, err)
+			}
+		}
+		if err := validateEnvironment(b.Environment); err != nil {
+			return err
+		}
+		if b.WorkDir != "" {
+			if err := absPath(b.WorkDir, allowTemplates); err != nil {
+				return fmt.Errorf("build %q work-dir: %w", b.Name, err)
+			}
+		}
+		steps := map[string]bool{}
+		for _, st := range b.Pipeline {
+			if st.Name == "" || steps[st.Name] {
+				return fmt.Errorf("build %q step names must be nonempty and unique: %q", b.Name, st.Name)
+			}
+			steps[st.Name] = true
+			for _, c := range st.Caches {
+				if err := absPath(c.Path, allowTemplates); err != nil {
+					return fmt.Errorf("cache path: %w", err)
+				}
+			}
+			if st.CacheKey == nil && len(st.Outputs) != 0 {
+				return fmt.Errorf("ordinary step %q cannot declare outputs", st.Name)
+			}
+			if k := st.CacheKey; k != nil {
+				for _, v := range k.Vars {
+					if allowTemplates && interpolation.MatchString(v) {
+						continue
+					}
+					if _, ok := s.Vars[v]; !ok {
+						return fmt.Errorf("step %q selects unknown variable %q", st.Name, v)
+					}
+				}
+				for _, p := range k.Files {
+					if err := relPattern(p, allowTemplates); err != nil {
+						return fmt.Errorf("step %q files: %w", st.Name, err)
+					}
+				}
+				for _, p := range k.Globs {
+					if err := pattern(p, allowTemplates); err != nil {
+						return fmt.Errorf("step %q globs: %w", st.Name, err)
+					}
+				}
+				if err := validateOutputs(st.Outputs, allowTemplates); err != nil {
+					return fmt.Errorf("step %q: %w", st.Name, err)
+				}
+			}
+		}
+		if err := validateOutputs(b.Outputs, allowTemplates); err != nil {
+			return err
+		}
+	}
+	for _, p := range s.Paths {
+		if p.Type != "file" && p.Type != "directory" {
+			return fmt.Errorf("unsupported path type %q", p.Type)
+		}
+		if err := absPath(p.Path, allowTemplates); err != nil {
+			return err
+		}
+		if err := validOwnership(p.UID, p.GID); err != nil {
+			return fmt.Errorf("path %q ownership: %w", p.Path, err)
+		}
+		if p.Mode != "" && !(allowTemplates && interpolation.MatchString(p.Mode)) {
+			mode, err := strconv.ParseUint(p.Mode, 8, 32)
+			if err != nil || mode > 07777 {
+				return fmt.Errorf("invalid mode %q", p.Mode)
+			}
+		}
+	}
+	if s.WorkDir != "" {
+		if err := absPath(s.WorkDir, allowTemplates); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func absPath(p string, allowTemplates bool) error {
+	if allowTemplates && interpolation.MatchString(p) {
+		return nil
+	}
+	if !strings.HasPrefix(p, "/") || path.Clean(p) != p || p == "/" {
+		return fmt.Errorf("must be a clean absolute non-root path: %q", p)
+	}
+	return nil
+}
+func validateHTTPS(raw string, allowTemplates bool) error {
+	if allowTemplates && interpolation.MatchString(raw) {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("must be an HTTPS URL: %q", raw)
+	}
+	return nil
+}
+func relPattern(p string, allowTemplates bool) error {
+	if p == "" || strings.HasPrefix(p, "/") {
+		return fmt.Errorf("must be a nonempty work-dir-relative pattern: %q", p)
+	}
+	return pattern(p, allowTemplates)
+}
+func pattern(p string, allowTemplates bool) error {
+	if allowTemplates && interpolation.MatchString(p) {
+		return nil
+	}
+	if p == "" || strings.Contains(p, "\\") || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+		return fmt.Errorf("invalid or escaping pattern %q", p)
+	}
+	if _, err := path.Match(p, ""); err != nil {
+		return err
+	}
+	return nil
+}
+func validateOutputs(out []Output, allowTemplates bool) error {
+	targets := []string{}
+	for _, o := range out {
+		if err := validOwnership(o.UID, o.GID); err != nil {
+			return fmt.Errorf("output ownership: %w", err)
+		}
+		if err := absPath(o.Source, allowTemplates); err != nil {
+			return fmt.Errorf("output source: %w", err)
+		}
+		if err := absPath(o.Target, allowTemplates); err != nil {
+			return fmt.Errorf("output target: %w", err)
+		}
+		for _, t := range targets {
+			if o.Target == t || strings.HasPrefix(o.Target, t+"/") || strings.HasPrefix(t, o.Target+"/") {
+				return fmt.Errorf("overlapping output targets %q and %q", t, o.Target)
+			}
+		}
+		targets = append(targets, o.Target)
+	}
+	return nil
+}
+
+func validOwnership(uid, gid int) error {
+	if err := validID(uid); err != nil {
+		return fmt.Errorf("uid: %w", err)
+	}
+	if err := validID(gid); err != nil {
+		return fmt.Errorf("gid: %w", err)
+	}
+	return nil
+}
+
+// Resolve applies declared build-arg overrides and declaratively expands ${NAME}.
+// Write $${NAME} to preserve a literal ${NAME}; step scripts remain unchanged.
+func (s *Spec) Resolve(overrides map[string]string) (*Spec, map[string]string, error) {
+	vars := map[string]string{}
+	for k, v := range s.Vars {
+		vars[k] = v
+	}
+	for k, v := range overrides {
+		if _, ok := vars[k]; !ok {
+			return nil, nil, fmt.Errorf("unknown build arg %q", k)
+		}
+		vars[k] = v
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return nil, nil, err
+	}
+	var r Spec
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, nil, err
+	}
+	if err := expandSpec(&r, vars); err != nil {
+		return nil, nil, err
+	}
+	if err := r.validate(false); err != nil {
+		return nil, nil, err
+	}
+	return &r, vars, nil
+}
+
+func expand(s *string, vars map[string]string) error {
+	var missing string
+	*s = interpolation.ReplaceAllStringFunc(*s, func(m string) string {
+		literal := strings.HasPrefix(m, "$$")
+		start := 2
+		if literal {
+			start = 3
+		}
+		k := m[start : len(m)-1]
+		if literal {
+			return "${" + k + "}"
+		}
+		v, ok := vars[k]
+		if !ok {
+			missing = k
+		}
+		return v
+	})
+	if missing != "" {
+		return fmt.Errorf("unknown variable %q", missing)
+	}
+	return nil
+}
+func expandSpec(s *Spec, vars map[string]string) error {
+	return walk(reflect.ValueOf(s), vars)
+}
+
+func walk(v reflect.Value, vars map[string]string) error {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			return walk(v.Elem(), vars)
+		}
+	case reflect.Interface:
+		if !v.IsNil() {
+			return walk(v.Elem(), vars)
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := 0; i < v.NumField(); i++ {
+			if !v.Field(i).CanAddr() {
+				continue
+			}
+			if t.Field(i).Name == "Runs" || (v.Type() == reflect.TypeOf(Spec{}) && t.Field(i).Name == "Vars") {
+				continue
+			}
+			if err := walk(v.Field(i), vars); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			if err := walk(v.Index(i), vars); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			value := reflect.New(iter.Value().Type()).Elem()
+			value.Set(iter.Value())
+			if err := walk(value, vars); err != nil {
+				return err
+			}
+			v.SetMapIndex(iter.Key(), value)
+		}
+	case reflect.String:
+		s := v.String()
+		if err := expand(&s, vars); err != nil {
+			return err
+		}
+		v.SetString(s)
+	}
+	return nil
+}
+
+func validateEnvironment(env map[string]string) error {
+	for k := range env {
+		if !varName.MatchString(k) {
+			return fmt.Errorf("invalid environment variable name %q", k)
+		}
+	}
+	return nil
+}
+
+func validateAccounts(a Accounts, allowTemplates bool) error {
+	// Root is supplied by the base image and is implicit unless the image task
+	// changes that contract; declarations must not duplicate its name or ID.
+	users := map[string]bool{"root": true}
+	userIDs := map[int]string{0: "root"}
+	for _, u := range a.Users {
+		if !accountName.MatchString(u.Name) && !(allowTemplates && interpolation.MatchString(u.Name)) {
+			return fmt.Errorf("invalid user name %q", u.Name)
+		}
+		if err := validID(u.UID); err != nil {
+			return fmt.Errorf("user %q uid: %w", u.Name, err)
+		}
+		if err := validID(u.GID); err != nil {
+			return fmt.Errorf("user %q gid: %w", u.Name, err)
+		}
+		if users[u.Name] {
+			return fmt.Errorf("duplicate user name %q", u.Name)
+		}
+		if prev, ok := userIDs[u.UID]; ok {
+			return fmt.Errorf("duplicate user uid %d (%s and %s)", u.UID, prev, u.Name)
+		}
+		users[u.Name], userIDs[u.UID] = true, u.Name
+	}
+	groups := map[string]bool{"root": true}
+	groupIDs := map[int]string{0: "root"}
+	for _, g := range a.Groups {
+		if !accountName.MatchString(g.Name) && !(allowTemplates && interpolation.MatchString(g.Name)) {
+			return fmt.Errorf("invalid group name %q", g.Name)
+		}
+		if err := validID(g.GID); err != nil {
+			return fmt.Errorf("group %q gid: %w", g.Name, err)
+		}
+		if groups[g.Name] {
+			return fmt.Errorf("duplicate group name %q", g.Name)
+		}
+		if prev, ok := groupIDs[g.GID]; ok {
+			return fmt.Errorf("duplicate group gid %d (%s and %s)", g.GID, prev, g.Name)
+		}
+		groups[g.Name], groupIDs[g.GID] = true, g.Name
+		for _, member := range g.Members {
+			if !users[member] && !(allowTemplates && interpolation.MatchString(member)) {
+				return fmt.Errorf("group %q references unknown user %q", g.Name, member)
+			}
+		}
+	}
+	if a.RunAs != "" && !users[a.RunAs] && !(allowTemplates && interpolation.MatchString(a.RunAs)) {
+		return fmt.Errorf("run-as references unknown user %q", a.RunAs)
+	}
+	for _, u := range a.Users {
+		if _, ok := groupIDs[u.GID]; !ok {
+			return fmt.Errorf("user %q references unknown primary gid %d", u.Name, u.GID)
+		}
+	}
+	return nil
+}
+
+func validID(id int) error {
+	if id < 0 || uint64(id) > uint64(^uint32(0)) {
+		return fmt.Errorf("must be in range 0..%d", uint64(^uint32(0)))
+	}
+	return nil
+}

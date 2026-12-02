@@ -1,0 +1,57 @@
+# syntax=localhost/cbuild-dev:validation
+name: cbuild-cache-matrix
+image: localhost/cbuild-cache-matrix
+vars:
+  SELECTED: kept
+  OTHER: first
+  KEY: input
+  EXTRA_NAME: extra.txt
+contents:
+  repositories:
+    - https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+  packages: [busybox-binsh, ca-certificates-bundle]
+  builds:
+    - name: smoke
+      work-dir: /work
+      contents:
+        packages: [busybox-binsh]
+      pipeline:
+        - name: prepare
+          runs: |
+            printf '%s\n' "$KEY" > key.txt
+            printf '%s\n' "$OTHER" > "$EXTRA_NAME"
+        - name: isolated
+          cache-key:
+            files: [key.txt]
+            globs: ['*.txt']
+            vars: [SELECTED]
+          runs: |
+            : primed-cache-matrix-v1
+            test ! -e extra.txt
+            test "${OTHER-unset}" = unset
+            test -e /__cbuild_globs/manifest
+            printf '%s:' "$SELECTED" > /artifact
+            : changed-script
+            cat key.txt >> /artifact
+          outputs:
+            - source: /artifact
+              target: /work/artifact
+        - name: check-current
+          runs: |
+            test -f "$EXTRA_NAME"
+            test "$(cat artifact)" = "$SELECTED:$KEY"
+            cp artifact /built
+      outputs:
+        - source: /built
+          target: /result
+accounts:
+  run-as: smoke
+  users:
+    - {name: smoke, uid: 65532, gid: 65532}
+  groups:
+    - {name: smoke, gid: 65532, members: [smoke]}
+paths:
+  - {type: directory, path: /config, uid: 65532, gid: 65532}
+work-dir: /config
+entrypoint: [/bin/sh, -c]
+cmd: ['test "$(id -u)" = 65532; test -w /config; test -s /etc/ssl/certs/ca-certificates.crt; cat /result']
