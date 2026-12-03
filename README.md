@@ -4,6 +4,12 @@ cbuild is an experimental BuildKit gateway frontend for declarative Alpine
 images. The AdGuard Home file is a workload example, not a claim of complete
 Docker Hardened Images compatibility.
 
+## OpenCode skill
+
+The portable [cbuild skill](skills/cbuild/SKILL.md) describes how to work with
+this frontend. To install it for the current user, copy it to
+`${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/cbuild/SKILL.md`.
+
 ## Build and use the frontend
 
 Build the frontend locally first. Stage imports require a frontend containing
@@ -197,3 +203,13 @@ BuildKit can schedule independent build stages in parallel. Keep backend and
 frontend work independent until their outputs are assembled, and avoid copying
 whole source trees between stages when only a small set of artifacts is needed.
 Network access should be enabled only on steps that actually fetch dependencies.
+
+## TODO
+
+- [ ] Support future Alpine versions by pinning the release-specific bootstrap,
+  validating matching APK repositories against it, and publishing versioned
+  frontend tags only after validation. `zot.hafs.in/cbuild:1-alpine3.24` is an
+  intended future tag; it is not published or guaranteed to resolve. Keep using
+  local frontend overrides as shown above while developing. The existing
+  `zot.hafs.in/cbuild:1-alpine` tag is historical and may not support current
+  features.
