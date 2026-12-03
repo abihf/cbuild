@@ -1,51 +1,70 @@
 # cbuild
 
 cbuild is an experimental BuildKit gateway frontend for declarative Alpine
-images. The Sonarr file is a workload example, not a claim of complete Docker
-Hardened Images compatibility.
+images. The AdGuard Home file is a workload example, not a claim of complete
+Docker Hardened Images compatibility.
 
 ## Build and use the frontend
 
-Build and publish the frontend image to a registry accessible to the builder.
-The repository Dockerfile packages the frontend as a scratch image:
+Build the frontend locally first. Stage imports require a frontend containing
+the current implementation; this does not overwrite or publish the existing
+`zot.hafs.in/cbuild:1-alpine` tag:
 
 ```sh
 docker buildx build --platform linux/amd64 \
-  --tag zot.hafs.in/cbuild:1-alpine --push .
+  --builder default \
+  --load -t localhost/cbuild-adguard:dev .
 ```
 
-The workload selects the frontend through BuildKit's syntax directive. To
-override it explicitly, pass Buildx's `BUILDKIT_SYNTAX` build argument:
+Build the workload locally with that frontend selected explicitly:
 
 ```sh
 docker buildx build --platform linux/amd64 \
-  --build-arg BUILDKIT_SYNTAX=zot.hafs.in/cbuild:1-alpine \
-  -f example/sonarr/image.yaml \
-  --tag ghcr.io/abihf/images/sonarr:latest --push .
+  --builder default \
+  --build-arg BUILDKIT_SYNTAX=localhost/cbuild-adguard:dev \
+  -f example/adguardhome/image.yaml \
+  --load -t adguardhome:local .
 ```
 
-The frontend image must be accessible to the selected builder; a local image
-alone is not sufficient for a remote builder.
+These local commands expect Buildx's Docker-driver `default` builder. For
+containerized or remote builders, publish the current frontend under a new
+registry tag and use that reachable tag; a local image is not enough.
 
-For a standalone BuildKit client, `buildctl` can select the gateway frontend
-directly:
+Run the image with persistent AdGuard Home configuration and working
+directories. First-time setup requires root inside the container, matching the
+upstream image behavior; this does not require privileged mode or host devices.
+Named volumes avoid host bind-directory ownership issues. Only the setup UI is
+published, on loopback:
+
+```sh
+docker run -d --name adguardhome \
+  -p 127.0.0.1:3000:3000 \
+  -v adguard-work:/opt/adguardhome/work \
+  -v adguard-conf:/opt/adguardhome/conf \
+  adguardhome:local
+```
+
+No DNS ports are published by default. Configure DNS exposure deliberately
+after setup, according to your network and firewall requirements.
+
+The example workload is `example/adguardhome/image.yaml`. Its Git revision and
+checksum are pinned; use declared `vars`/build arguments to select a different
+declared revision or build metadata.
+The image targets x86-64-v3 (Linux/amd64); run it only on compatible CPUs.
+
+For a standalone BuildKit client, publish the current frontend under a new
+registry tag accessible to `buildkitd` (do not use an older tag without stage
+import support), then select it directly:
 
 ```sh
 buildctl build \
   --frontend gateway.v0 \
-  --opt source=zot.hafs.in/cbuild:1-alpine \
-  --opt filename=example/sonarr/image.yaml \
+  --opt source=<current-registry-reachable-frontend-tag> \
+  --opt filename=example/adguardhome/image.yaml \
   --local context=. \
   --local dockerfile=. \
-  --output type=oci,dest=sonarr.oci.tar
+  --output type=oci,dest=adguardhome.oci.tar
 ```
-
-This route requires the `buildctl` executable and a reachable `buildkitd`.
-Buildx is the `# syntax=` route shown above.
-
-The example workload is `example/sonarr/image.yaml`. Its Git revision and
-checksum are pinned; use declared `vars`/build arguments to select a different
-declared revision or build metadata.
 
 ## Cache and repeatability
 
@@ -84,9 +103,7 @@ unrelated files to the projection.
 For .NET restore, include the solution, all relevant project files, imported
 props/targets, SDK selection and NuGet configuration; retain restore-generated
 assets and the `NUGET_PACKAGES` directory as outputs for later offline-capable
-build steps. Sonarr uses the full stage toolchain for restore while still
-selecting its file inputs and vars (`vars: []` because the restore script uses
-none). Package projection is opt-in and may be omitted when a toolchain's
+build steps. Package projection is opt-in and may be omitted when a toolchain's
 package-manager behavior is unsupported. Put only NuGet's HTTP download cache
 on a cache mount. For Yarn, include the manifest, lockfile and Yarn
 configuration, use frozen install, and retain `node_modules` as an output
@@ -95,6 +112,86 @@ Use separate restore and compile steps so source-only edits can avoid repeating
 dependency resolution. Keep toolchain package selections and effective build
 variables explicit; narrow `vars` selections when unrelated metadata should not
 invalidate a step.
+
+## Read-only build imports
+
+A step can mount a file or directory from another named build. In this
+example, `generate` creates a file and `package` explicitly copies it into
+the final image:
+
+```yaml
+name: Import example
+image: example/import-demo
+contents:
+  builds:
+    - name: generate
+      pipeline:
+        - name: generate message
+          runs: printf 'hello\n' > /message.txt
+    - name: package
+      pipeline:
+        - name: package message
+          imports:
+            - from: generate
+              source: /message.txt
+              target: /input/message.txt
+          runs: cp /input/message.txt /message.txt
+      outputs:
+        - source: /message.txt
+          target: /message.txt
+```
+
+`from` names the producer build. `source` is a path in its final build
+filesystem; it does not need to be listed in the producer's `outputs`.
+`target` is the mount path in the consuming step. Both paths must be absolute
+and non-root. Forward references are allowed; cycles are rejected.
+
+The mount is read-only and lasts for one step. Its contents are always cache
+inputs, even with `cache-key.files: []`. Changes outside the imported path
+do not invalidate the consumer through that import. Imports do not check ABI
+compatibility, and symlinks resolve normally in the consumer's filesystem.
+Import targets cannot overlap other mounts, hide the working directory, or
+overlap a selective step's working directory or output sources.
+
+## Named cache mounts
+
+Use the same `caches[].id` to share a writable, builder-local cache between
+steps. This example assumes the build already has its source tree and `cmake`
+and `ccache` installed:
+
+```yaml
+contents:
+  builds:
+    - name: app
+      work-dir: /src/app
+      pipeline:
+        - name: compile app
+          caches:
+            - id: ccache
+              path: /root/.cache/ccache
+          runs: |
+            export CCACHE_DIR=/root/.cache/ccache
+            cmake -S . -B /tmp/app-build \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            cmake --build /tmp/app-build
+        - name: compile tools
+          caches:
+            - id: ccache
+              path: /build-cache/ccache
+          runs: |
+            export CCACHE_DIR=/build-cache/ccache
+            cmake -S tools -B /tmp/tools-build \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            cmake --build /tmp/tools-build
+```
+
+Named caches are scoped to the resolved `image` name. Steps in different builds
+can reuse the same ID, even at different mount paths. Without an ID, the mount
+is scoped to the build name, step name, and path. Cache contents do not affect
+the step's result cache key, and builds must work when mounts start empty.
+
+Build the frontend from a version that supports imports and cache IDs before
+using either field; older published images do not recognize them.
 
 BuildKit can schedule independent build stages in parallel. Keep backend and
 frontend work independent until their outputs are assembled, and avoid copying

@@ -27,12 +27,20 @@ const (
 // toolchain and must provide /bin/sh, find, and sort -z for glob manifests;
 // selectToolchain resolves explicit per-step package selections. vars contains
 // effective declared variables (after build-arg overrides).
-func Lower(stage, toolchain llb.State, selectToolchain func([]string) (llb.State, error), b spec.Build, vars map[string]string) (llb.State, error) {
+func Lower(stage, toolchain llb.State, selectToolchain func([]string) (llb.State, error), b spec.Build, vars map[string]string, results map[string]llb.State, cacheNamespace string) (llb.State, error) {
 	workDir := b.WorkDir
 	if workDir == "" {
 		workDir = "/"
 	}
 	for _, step := range b.Pipeline {
+		if err := validateImports(b.WorkDir, step, step.CacheKey != nil); err != nil {
+			return llb.Scratch(), fmt.Errorf("step %q: %w", step.Name, err)
+		}
+		for _, imp := range step.Imports {
+			if _, ok := results[imp.From]; !ok {
+				return llb.Scratch(), fmt.Errorf("step %q: import from build %q has no resolved result", step.Name, imp.From)
+			}
+		}
 		if step.CacheKey == nil {
 			continue
 		}
@@ -46,10 +54,10 @@ func Lower(stage, toolchain llb.State, selectToolchain func([]string) (llb.State
 	current := stage
 	for _, step := range b.Pipeline {
 		if step.CacheKey == nil {
-			current = ordinary(current, step, b.Environment, vars, workDir, b.Name)
+			current = ordinary(current, step, b.Environment, vars, workDir, b.Name, results, cacheNamespace)
 			continue
 		}
-		next, err := selective(current, toolchain, selectToolchain, step, b.Environment, vars, workDir, b.Name)
+		next, err := selective(current, toolchain, selectToolchain, step, b.Environment, vars, workDir, b.Name, results, cacheNamespace)
 		if err != nil {
 			return llb.Scratch(), fmt.Errorf("step %q: %w", step.Name, err)
 		}
@@ -58,18 +66,19 @@ func Lower(stage, toolchain llb.State, selectToolchain func([]string) (llb.State
 	return current, nil
 }
 
-func ordinary(stage llb.State, step spec.Step, buildEnv, vars map[string]string, workDir, buildName string) llb.State {
+func ordinary(stage llb.State, step spec.Step, buildEnv, vars map[string]string, workDir, buildName string, results map[string]llb.State, cacheNamespace string) llb.State {
 	opts := []llb.RunOption{
 		llb.Args([]string{"sh", "-c", "set -eux -o pipefail\n" + step.Runs}),
 		llb.Dir(workDir),
 		llb.Network(networkMode(step.Network)),
 	}
 	opts = addEnvironment(opts, buildEnv, vars)
-	opts = addCaches(opts, step.Caches, buildName, step.Name)
+	opts = addImports(opts, step.Imports, results)
+	opts = addCaches(opts, step.Caches, buildName, step.Name, cacheNamespace)
 	return stage.Run(opts...).Root()
 }
 
-func selective(stage, toolchain llb.State, selectToolchain func([]string) (llb.State, error), step spec.Step, buildEnv, vars map[string]string, workDir, buildName string) (llb.State, error) {
+func selective(stage, toolchain llb.State, selectToolchain func([]string) (llb.State, error), step spec.Step, buildEnv, vars map[string]string, workDir, buildName string, results map[string]llb.State, cacheNamespace string) (llb.State, error) {
 	key := step.CacheKey
 	for _, name := range key.Vars {
 		if _, ok := vars[name]; !ok {
@@ -110,6 +119,7 @@ func selective(stage, toolchain llb.State, selectToolchain func([]string) (llb.S
 		)
 		globs = produced.GetMount("/out")
 	}
+	optsImports := addImports(nil, step.Imports, results)
 
 	work := shellQuote(workDir)
 	copyIn := "mkdir -p " + work + "; cp -a " + filesMount + "/. " + work + "/"
@@ -128,7 +138,8 @@ func selective(stage, toolchain llb.State, selectToolchain func([]string) (llb.S
 		opts = append(opts, llb.AddMount(globsMount, globs, llb.Readonly, llb.ContentCache(llb.MountContentCacheOn)))
 	}
 	opts = addEnvironment(opts, buildEnv, selectedVars(key.Vars, vars))
-	opts = addCaches(opts, step.Caches, buildName, step.Name)
+	opts = append(opts, optsImports...)
+	opts = addCaches(opts, step.Caches, buildName, step.Name, cacheNamespace)
 	result := selected.Run(opts...).Root()
 
 	current := stage
@@ -169,12 +180,69 @@ func addEnvironment(opts []llb.RunOption, buildEnv, vars map[string]string) []ll
 	return opts
 }
 
-func addCaches(opts []llb.RunOption, caches []spec.Cache, buildName, stepName string) []llb.RunOption {
+func addCaches(opts []llb.RunOption, caches []spec.Cache, buildName, stepName, namespace string) []llb.RunOption {
 	for _, cache := range caches {
-		id := fmt.Sprintf("cbuild-%x", sha256.Sum256([]byte(strings.Join([]string{buildName, stepName, cache.Path}, "\x00"))))
+		var key []string
+		if cache.ID == "" {
+			key = []string{buildName, stepName, cache.Path}
+		} else {
+			key = []string{"named-cache-v1", namespace, cache.ID}
+		}
+		id := fmt.Sprintf("cbuild-%x", sha256.Sum256([]byte(strings.Join(key, "\x00"))))
 		opts = append(opts, llb.AddMount(cache.Path, llb.Scratch(), llb.AsPersistentCacheDir(id, llb.CacheMountShared)))
 	}
 	return opts
+}
+
+func addImports(opts []llb.RunOption, imports []spec.Import, results map[string]llb.State) []llb.RunOption {
+	for _, imp := range imports {
+		opts = append(opts, llb.AddMount(imp.Target, results[imp.From], llb.SourcePath(imp.Source), llb.Readonly, llb.ContentCache(llb.MountContentCacheOn)))
+	}
+	return opts
+}
+
+func validateImports(workDir string, step spec.Step, selective bool) error {
+	paths := make([]string, 0, len(step.Imports))
+	reserved := []string{filesMount, globsMount, priorMount}
+	for _, imp := range step.Imports {
+		for _, p := range []string{imp.Source, imp.Target} {
+			if !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
+				return fmt.Errorf("import path %q must be a clean absolute non-root path", p)
+			}
+		}
+		if workDir != "" && workDir != "/" {
+			conflicts := overlaps(imp.Target, workDir)
+			if !selective {
+				target, dir := path.Clean(imp.Target), path.Clean(workDir)
+				conflicts = target == dir || strings.HasPrefix(dir, target+"/")
+			}
+			if conflicts {
+				return fmt.Errorf("import target %q overlaps work-dir %q", imp.Target, workDir)
+			}
+		}
+		for _, cache := range step.Caches {
+			if overlaps(imp.Target, cache.Path) {
+				return fmt.Errorf("import target %q overlaps cache mount %q", imp.Target, cache.Path)
+			}
+		}
+		for _, out := range step.Outputs {
+			if overlaps(imp.Target, out.Source) {
+				return fmt.Errorf("import target %q overlaps output source %q", imp.Target, out.Source)
+			}
+		}
+		for _, prev := range paths {
+			if overlaps(imp.Target, prev) {
+				return fmt.Errorf("import targets %q and %q overlap", prev, imp.Target)
+			}
+		}
+		for _, r := range reserved {
+			if overlaps(imp.Target, r) {
+				return fmt.Errorf("import target %q overlaps reserved pipeline mount %q", imp.Target, r)
+			}
+		}
+		paths = append(paths, imp.Target)
+	}
+	return nil
 }
 
 func networkMode(enabled bool) pb.NetMode {

@@ -1,0 +1,113 @@
+# syntax=zot.hafs.in/cbuild:1-alpine
+
+name: AdGuard Home
+image: ghcr.io/abihf/images/adguardhome
+
+vars:
+  ADGUARDHOME_COMMIT: "0e322f150297cb8eff894cc9042dc201654a5ba1"
+
+contents:
+  repositories:
+    - https://dhi.io/apk/alpine/v3.24/main
+    - https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+    - https://dl-cdn.alpinelinux.org/alpine/v3.24/community
+  keyring:
+    - https://dhi.io/keyring/dhi-apk@docker-0F81AD7700D99184.rsa.pub
+  packages:
+    - ca-certificates-bundle
+
+  builds:
+    - name: frontend
+      work-dir: /app/client
+      environment:
+        SOURCE_DATE_EPOCH: "0"
+      contents:
+        packages:
+          - busybox-binsh
+          - ca-certificates-bundle
+          - nodejs-26
+          - npm
+        files:
+          - url: git+https://github.com/AdguardTeam/AdGuardHome.git#${ADGUARDHOME_COMMIT}
+            checksum: ${ADGUARDHOME_COMMIT}
+            path: /app
+            uid: 0
+            gid: 0
+      pipeline:
+        - name: install frontend dependencies
+          network: true
+          caches:
+            - path: /root/.npm
+          runs: npm ci
+        - name: build frontend
+          runs: npm run build-prod
+    - name: backend
+      work-dir: /app
+      environment:
+        SOURCE_DATE_EPOCH: "0"
+        GOAMD64: v3
+        CGO_ENABLED: "0"
+        GOMODCACHE: /go/pkg/mod
+      contents:
+        packages:
+          - busybox-binsh
+          - ca-certificates-bundle
+          - go=1.27.4-r0
+        files:
+          - url: git+https://github.com/AdguardTeam/AdGuardHome.git#${ADGUARDHOME_COMMIT}
+            checksum: ${ADGUARDHOME_COMMIT}
+            path: /app
+            uid: 0
+            gid: 0
+      pipeline:
+        - name: build backend
+          caches:
+            - path: /go/pkg/mod
+            - path: /root/.cache/go-build
+          network: true
+          imports:
+            - from: frontend
+              source: /app/build
+              target: /app/build
+          runs: |
+            version_pkg='github.com/AdguardTeam/AdGuardHome/internal/version'
+            ldflags="-s -w -X ${version_pkg}.version=v0.0.0-dev.0+${ADGUARDHOME_COMMIT:0:12} -X ${version_pkg}.channel=development -X ${version_pkg}.committime=${SOURCE_DATE_EPOCH}"
+            go build -ldflags "$ldflags" --trimpath -o /AdGuardHome .
+      outputs:
+        - source: /AdGuardHome
+          target: /usr/bin/AdGuardHome
+          uid: 0
+          gid: 0
+
+paths:
+  - type: directory
+    path: /opt
+    uid: 0
+    gid: 0
+    mode: "0755"
+  - type: directory
+    path: /opt/adguardhome
+    uid: 0
+    gid: 0
+    mode: "0755"
+  - type: directory
+    path: /opt/adguardhome/conf
+    mode: "0755"
+  - type: directory
+    path: /opt/adguardhome/work
+    mode: "0755"
+
+environment:
+  SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+
+ports:
+  - 3000/tcp
+
+entrypoint:
+  - /usr/bin/AdGuardHome
+cmd:
+  - --no-check-update
+  - -c
+  - /opt/adguardhome/conf/AdGuardHome.yaml
+  - -w
+  - /opt/adguardhome/work/

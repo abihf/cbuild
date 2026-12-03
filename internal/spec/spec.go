@@ -60,11 +60,18 @@ type Step struct {
 	Runs     string    `yaml:"runs"`
 	Network  bool      `yaml:"network"`
 	Caches   []Cache   `yaml:"caches"`
+	Imports  []Import  `yaml:"imports"`
 	CacheKey *CacheKey `yaml:"cache-key"`
 	Outputs  []Output  `yaml:"outputs"`
 }
 type Cache struct {
 	Path string `yaml:"path"`
+	ID   string `yaml:"id,omitempty"`
+}
+type Import struct {
+	From   string `yaml:"from"`
+	Source string `yaml:"source"`
+	Target string `yaml:"target"`
 }
 type CacheKey struct {
 	Files    []string `yaml:"files"`
@@ -123,6 +130,7 @@ func Decode(data []byte) (*Spec, error) {
 var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var accountName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
 var interpolation = regexp.MustCompile(`\$\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+var cacheID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 func (s *Spec) Validate() error {
 	return s.validate(true)
@@ -213,7 +221,24 @@ func (s *Spec) validate(allowTemplates bool) error {
 			steps[st.Name] = true
 			for _, c := range st.Caches {
 				if err := absPath(c.Path, allowTemplates); err != nil {
-					return fmt.Errorf("cache path: %w", err)
+					return fmt.Errorf("build %q step %q cache path: %w", b.Name, st.Name, err)
+				}
+				if c.ID != "" && !(allowTemplates && interpolation.MatchString(c.ID)) && !cacheID.MatchString(c.ID) {
+					return fmt.Errorf("build %q step %q invalid cache id %q", b.Name, st.Name, c.ID)
+				}
+			}
+			for _, imp := range st.Imports {
+				if imp.From == "" {
+					return fmt.Errorf("build %q step %q import from must be nonempty", b.Name, st.Name)
+				}
+				if imp.From == b.Name {
+					return fmt.Errorf("build %q step %q cannot import from itself", b.Name, st.Name)
+				}
+				if err := absPath(imp.Source, allowTemplates); err != nil {
+					return fmt.Errorf("build %q step %q import source: %w", b.Name, st.Name, err)
+				}
+				if err := absPath(imp.Target, allowTemplates); err != nil {
+					return fmt.Errorf("build %q step %q import target: %w", b.Name, st.Name, err)
 				}
 			}
 			if st.CacheKey == nil && len(st.Outputs) != 0 {
@@ -362,11 +387,38 @@ func (s *Spec) Resolve(overrides map[string]string) (*Spec, map[string]string, e
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, nil, err
 	}
+	for bi := range r.Contents.Builds {
+		b := &r.Contents.Builds[bi]
+		for si := range b.Pipeline {
+			st := &b.Pipeline[si]
+			for ii := range st.Imports {
+				imp := &st.Imports[ii]
+				for _, field := range []*string{&imp.From, &imp.Source, &imp.Target} {
+					if err := expand(field, vars); err != nil {
+						return nil, nil, fmt.Errorf("build %q step %q import: %w", b.Name, st.Name, err)
+					}
+				}
+			}
+		}
+	}
 	if err := expandSpec(&r, vars); err != nil {
 		return nil, nil, err
 	}
 	if err := r.validate(false); err != nil {
 		return nil, nil, err
+	}
+	builds := map[string]bool{}
+	for _, b := range r.Contents.Builds {
+		builds[b.Name] = true
+	}
+	for _, b := range r.Contents.Builds {
+		for _, st := range b.Pipeline {
+			for _, imp := range st.Imports {
+				if !builds[imp.From] {
+					return nil, nil, fmt.Errorf("build %q step %q import references unknown build %q", b.Name, st.Name, imp.From)
+				}
+			}
+		}
 	}
 	return &r, vars, nil
 }
@@ -410,6 +462,9 @@ func walk(v reflect.Value, vars map[string]string) error {
 		}
 	case reflect.Struct:
 		t := v.Type()
+		if t == reflect.TypeOf(Import{}) {
+			return nil
+		}
 		for i := 0; i < v.NumField(); i++ {
 			if !v.Field(i).CanAddr() {
 				continue

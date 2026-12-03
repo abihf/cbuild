@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/abihf/cbuild/internal/image"
 	"github.com/abihf/cbuild/internal/inputs"
 	"github.com/abihf/cbuild/internal/pipeline"
+	"github.com/abihf/cbuild/internal/spec"
 	"github.com/moby/buildkit/client/llb"
 	exptypes "github.com/moby/buildkit/exporter/containerimage/exptypes"
 	"github.com/moby/buildkit/frontend/gateway/client"
@@ -33,12 +35,42 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 
 	sources := make(map[string]llb.State)
 	results := make(map[string]llb.State, len(s.Contents.Builds))
+	builds := make(map[string]spec.Build, len(s.Contents.Builds))
 	for _, b := range s.Contents.Builds {
+		builds[b.Name] = b
+	}
+	visiting := make(map[string]int, len(builds))
+	var buildStack []string
+	var lowerBuild func(string) (llb.State, error)
+	lowerBuild = func(name string) (llb.State, error) {
+		if result, ok := results[name]; ok {
+			return result, nil
+		}
+		if start, ok := visiting[name]; ok {
+			return llb.Scratch(), fmt.Errorf("import cycle: %s", strings.Join(append(append([]string(nil), buildStack[start:]...), name), " -> "))
+		}
+		b, ok := builds[name]
+		if !ok {
+			return llb.Scratch(), fmt.Errorf("import references missing build %q", name)
+		}
+		visiting[name] = len(buildStack)
+		buildStack = append(buildStack, name)
+		defer func() {
+			delete(visiting, name)
+			buildStack = buildStack[:len(buildStack)-1]
+		}()
+		for _, step := range b.Pipeline {
+			for _, imp := range step.Imports {
+				if _, err := lowerBuild(imp.From); err != nil {
+					return llb.Scratch(), fmt.Errorf("build %q step %q import from %q: %w", b.Name, step.Name, imp.From, err)
+				}
+			}
+		}
 		toolchain := inputs.Bootstrap()
 		if len(b.Contents.Packages) != 0 {
 			toolchain, err = inputs.Stage(toolchain, s.Contents.Repositories, s.Contents.Keyring, b.Contents.Packages, req.APKRefresh)
 			if err != nil {
-				return nil, fmt.Errorf("prepare build %q packages: %w", b.Name, err)
+				return llb.Scratch(), fmt.Errorf("prepare build %q packages: %w", b.Name, err)
 			}
 		}
 		stage := toolchain
@@ -48,7 +80,7 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 			if !ok {
 				state, err = inputs.GitSource(source)
 				if err != nil {
-					return nil, fmt.Errorf("build %q source %q: %w", b.Name, source.URL, err)
+					return llb.Scratch(), fmt.Errorf("build %q source %q: %w", b.Name, source.URL, err)
 				}
 				sources[key] = state
 			}
@@ -64,11 +96,17 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 		selectToolchain := func(packages []string) (llb.State, error) {
 			return inputs.Selected(toolchain, s.Contents.Repositories, s.Contents.Keyring, packages, req.APKRefresh)
 		}
-		result, err := pipeline.Lower(stage, toolchain, selectToolchain, b, req.Vars)
+		result, err := pipeline.Lower(stage, toolchain, selectToolchain, b, req.Vars, results, s.Image)
 		if err != nil {
-			return nil, fmt.Errorf("lower build %q: %w", b.Name, err)
+			return llb.Scratch(), fmt.Errorf("lower build %q: %w", b.Name, err)
 		}
 		results[b.Name] = result
+		return result, nil
+	}
+	for _, b := range s.Contents.Builds {
+		if _, err := lowerBuild(b.Name); err != nil {
+			return nil, err
+		}
 	}
 
 	root, config, err := image.Assemble(root, results, s, bootstrap)
