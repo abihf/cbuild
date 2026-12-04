@@ -1,4 +1,4 @@
-# syntax=zot.hafs.in/cbuild:1-alpine
+# syntax=ghcr.io/abihf/cbuild:1-alpine3.24
 
 name: AdGuard Home
 image: ghcr.io/abihf/images/adguardhome
