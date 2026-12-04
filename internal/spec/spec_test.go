@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -102,6 +103,117 @@ contents:
 			}
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("import from %q error = %v, wantErr %t", tc.from, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// httpsSourceSpec places one files item in the top-level or build-scoped list.
+func httpsSourceSpec(build bool, item string) []byte {
+	head, indent := "name: test\nimage: alpine\ncontents:\n  files:\n", "    "
+	if build {
+		head, indent = "name: test\nimage: alpine\ncontents:\n  builds:\n    - name: build\n      contents:\n        files:\n", "          "
+	}
+	return []byte(head + indent + "- " + strings.ReplaceAll(item, "\n", "\n"+indent+"  ") + "\n")
+}
+
+func sourcesOf(s *Spec, build bool) []Source {
+	if build {
+		return s.Contents.Builds[0].Contents.Files
+	}
+	return s.Contents.Files
+}
+
+func decodeAndResolve(data []byte) (*Spec, error) {
+	s, err := Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	r, _, err := s.Resolve(nil)
+	return r, err
+}
+
+var httpsScopes = []struct {
+	name  string
+	build bool
+}{{"top", false}, {"build", true}}
+
+func TestHTTPSSourceValidation(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	gitSum := strings.Repeat("b", 40)
+	valid := []string{
+		"url: https://example.org/release.txt\npath: /app/release.txt",
+		"url: https://example.org/bundle.tar.gz\nchecksum: sha256:" + sum + "\nextract: tar\npath: /src/bundle",
+		"url: https://example.org/assets.zip\nchecksum: " + sum + "\nextract: zip\npath: /app/assets",
+		"url: git+https://example.org/repo.git#" + gitSum + "\nchecksum: " + gitSum + "\npath: /src/repo",
+	}
+	invalid := []string{
+		"url: http://example.org/release.txt\npath: /app/release.txt",
+		"url: https://example.org/x\nchecksum: " + sum[1:] + "\npath: /x",
+		"url: https://example.org/x\nchecksum: sha256:" + strings.Repeat("g", 64) + "\npath: /x",
+		"url: https://example.org/x\nextract: gzip\npath: /x",
+		"url: git+https://example.org/repo.git#" + gitSum + "\nchecksum: " + gitSum + "\nextract: tar\npath: /src/repo",
+	}
+	for _, sc := range httpsScopes {
+		for i, item := range valid {
+			t.Run(fmt.Sprintf("%s/valid/%d", sc.name, i), func(t *testing.T) {
+				r, err := decodeAndResolve(httpsSourceSpec(sc.build, item))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := sourcesOf(r, sc.build); len(got) != 1 {
+					t.Fatalf("sources = %#v, want one", got)
+				}
+			})
+		}
+		for i, item := range invalid {
+			t.Run(fmt.Sprintf("%s/invalid/%d", sc.name, i), func(t *testing.T) {
+				if _, err := decodeAndResolve(httpsSourceSpec(sc.build, item)); err == nil {
+					t.Fatalf("accepted invalid source: %s", item)
+				}
+			})
+		}
+	}
+}
+
+func TestHTTPSSourceCredentialsRedacted(t *testing.T) {
+	item := "url: https://user:s3cret@example.org/release.txt\npath: /app/release.txt"
+	for _, sc := range httpsScopes {
+		t.Run(sc.name, func(t *testing.T) {
+			_, err := decodeAndResolve(httpsSourceSpec(sc.build, item))
+			if err == nil {
+				t.Fatal("accepted URL with credentials")
+			}
+			if strings.Contains(err.Error(), "s3cret") {
+				t.Fatalf("error leaks credential: %v", err)
+			}
+		})
+	}
+}
+
+func TestHTTPSSourceTemplates(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	vars := "vars:\n  BASE: https://example.org\n  SUM: " + sum + "\n"
+	item := "url: ${BASE}/release.txt\nchecksum: sha256:${SUM}\npath: /app/release.txt"
+	for _, sc := range httpsScopes {
+		t.Run(sc.name, func(t *testing.T) {
+			data := append([]byte(vars), httpsSourceSpec(sc.build, item)...)
+			s, err := Decode(data)
+			if err != nil {
+				t.Fatalf("Decode rejected templated source: %v", err)
+			}
+			r, _, err := s.Resolve(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sourcesOf(r, sc.build)[0].Checksum; got != "sha256:"+sum {
+				t.Fatalf("resolved checksum = %q", got)
+			}
+			if _, _, err := s.Resolve(map[string]string{"SUM": ""}); err == nil {
+				t.Fatal("accepted empty checksum after templating sha256: prefix")
+			}
+			if _, _, err := s.Resolve(map[string]string{"BASE": "http://example.org"}); err == nil {
+				t.Fatal("accepted non-HTTPS URL after templating")
 			}
 		})
 	}

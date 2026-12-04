@@ -122,6 +122,71 @@ dependency resolution. Keep toolchain package selections and effective build
 variables explicit; narrow `vars` selections when unrelated metadata should not
 invalidate a step.
 
+## File sources
+
+`contents.files` at the top level populates the final image root, and
+`contents.builds[].contents.files` populates that build's filesystem. Both
+accept the same entries. This is a fragment; `BUNDLE_SHA256` must be a
+configured `vars` value:
+
+```yaml
+contents:
+  files:
+    - url: https://example.org/release.txt
+      path: /app/release.txt
+    - url: https://example.org/assets.zip
+      extract: zip
+      path: /app/assets
+  builds:
+    - name: app
+      contents:
+        files:
+          - url: https://example.org/bundle.tar.gz
+            checksum: sha256:${BUNDLE_SHA256}
+            extract: tar
+            path: /src/bundle
+```
+
+- `url`: an HTTPS URL, or a pinned `git+https://` Git source as before.
+- `checksum`: optional for HTTPS sources; 64 hex characters, optionally
+  prefixed with `sha256:`. BuildKit verifies it before the bytes are copied or
+  extracted, so a mismatch fails the build. Use `sha256:${VAR}` so an empty
+  variable fails validation instead of leaving the download unpinned. Git
+  sources keep their commit pin.
+- `extract`: omitted, `tar` (plain or gzip-compressed), or `zip`. Extraction is
+  never inferred from the URL or filename, and is not allowed on Git sources.
+- `path`: without `extract`, the destination file path; it must not already be
+  a directory. With `extract`, the destination directory; archive contents are
+  copied into it and keep their directory layout.
+- `uid` and `gid` set the owner of every copied file, overriding ownership
+  recorded in the archive. They do not change file modes.
+
+Top-level files are applied after runtime packages (or to an empty scratch
+root when none are declared) and before build outputs and explicit runtime
+`paths`. Named builds do not see top-level files. A named build sees its own
+stage sources, and content from other builds only through explicit `imports`.
+
+Reproducibility: an unpinned HTTPS URL can change between builds. BuildKit
+owns the fetch, including redirects and its revalidation of unpinned URLs, so
+set a `checksum` for reproducible builds. Entries in one build graph with the
+same URL, checksum, and extract mode share one materialized source. This is
+graph reuse, not a cache guarantee; BuildKit cache behavior is separate.
+
+No fetch step is needed: BuildKit downloads these sources as part of the build
+graph, so they do not need `network: true`, and no pipeline step performs the
+download. A plain download is mode 0644. Extraction runs in an isolated step
+with no network, a read-only input and root, an unprivileged user, and a fresh
+writable output. Afterwards the output holds only regular files and
+directories: symlinks and special entries (devices, FIFOs, and similar) are
+removed, hard-linked names become independent regular files, and set-user-ID
+and set-group-ID bits are cleared. Executable bits recorded in the archive are
+kept. Archive extraction is not a resource quota, so use trusted inputs and
+pins.
+
+This feature needs a frontend built from a checkout that includes it. Use the
+local build in [Test local frontend changes](#test-local-frontend-changes), or
+a registry tag you have verified includes this feature.
+
 ## Read-only build imports
 
 A step can mount a file or directory from another named build. In this

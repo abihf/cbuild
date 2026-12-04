@@ -3,6 +3,7 @@ package spec
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -34,6 +35,7 @@ type Contents struct {
 	Repositories []string `yaml:"repositories"`
 	Keyring      []string `yaml:"keyring"`
 	Packages     []string `yaml:"packages"`
+	Files        []Source `yaml:"files"`
 	Builds       []Build  `yaml:"builds"`
 }
 type Build struct {
@@ -51,6 +53,7 @@ type BuildContents struct {
 type Source struct {
 	URL      string `yaml:"url"`
 	Checksum string `yaml:"checksum"`
+	Extract  string `yaml:"extract"`
 	Path     string `yaml:"path"`
 	UID      int    `yaml:"uid"`
 	GID      int    `yaml:"gid"`
@@ -174,6 +177,11 @@ func (s *Spec) validate(allowTemplates bool) error {
 			return fmt.Errorf("invalid port %q", port)
 		}
 	}
+	for _, f := range s.Contents.Files {
+		if err := validateSource(f, allowTemplates); err != nil {
+			return fmt.Errorf("contents file: %w", err)
+		}
+	}
 	buildNames := map[string]bool{}
 	for _, b := range s.Contents.Builds {
 		if b.Name == "" || buildNames[b.Name] {
@@ -181,28 +189,8 @@ func (s *Spec) validate(allowTemplates bool) error {
 		}
 		buildNames[b.Name] = true
 		for _, f := range b.Contents.Files {
-			if err := validOwnership(f.UID, f.GID); err != nil {
-				return fmt.Errorf("build %q source ownership: %w", b.Name, err)
-			}
-			if !strings.HasPrefix(f.URL, "git+https://") {
-				return fmt.Errorf("build %q source must use HTTPS Git", b.Name)
-			}
-			ref := ""
-			if i := strings.LastIndexByte(f.URL, '#'); i >= 0 {
-				ref = f.URL[i+1:]
-			}
-			if allowTemplates && interpolation.MatchString(ref) && ref == f.Checksum {
-				if err := absPath(f.Path, allowTemplates); err != nil {
-					return fmt.Errorf("build %q source path: %w", b.Name, err)
-				}
-				continue
-			}
-			sum, err := hex.DecodeString(f.Checksum)
-			if (len(sum) != 20 && len(sum) != 32) || err != nil || ref != f.Checksum {
-				return fmt.Errorf("build %q source must be a pinned git URL with checksum", b.Name)
-			}
-			if err := absPath(f.Path, allowTemplates); err != nil {
-				return fmt.Errorf("build %q source path: %w", b.Name, err)
+			if err := validateSource(f, allowTemplates); err != nil {
+				return fmt.Errorf("build %q source: %w", b.Name, err)
 			}
 		}
 		if err := validateEnvironment(b.Environment); err != nil {
@@ -306,6 +294,58 @@ func absPath(p string, allowTemplates bool) error {
 	}
 	return nil
 }
+
+// validateSource checks a pinned Git source or an HTTPS file source, which may
+// carry an optional SHA-256 checksum and an explicit extract mode. Errors never
+// echo the raw URL, since it may be malformed or carry credentials.
+func validateSource(f Source, allowTemplates bool) error {
+	if err := validOwnership(f.UID, f.GID); err != nil {
+		return fmt.Errorf("ownership: %w", err)
+	}
+	if err := absPath(f.Path, allowTemplates); err != nil {
+		return fmt.Errorf("path: %w", err)
+	}
+	if !(allowTemplates && interpolation.MatchString(f.URL)) {
+		u, err := url.Parse(strings.TrimPrefix(f.URL, "git+"))
+		if err != nil {
+			return fmt.Errorf("source URL is malformed")
+		}
+		if u.User != nil {
+			return fmt.Errorf("source URL must not contain credentials")
+		}
+		if u.Scheme != "https" || u.Hostname() == "" {
+			return fmt.Errorf("source URL must be an HTTPS URL with a host")
+		}
+	}
+	if strings.HasPrefix(f.URL, "git+") {
+		if f.Extract != "" {
+			return fmt.Errorf("git source cannot use extract")
+		}
+		ref := ""
+		if i := strings.LastIndexByte(f.URL, '#'); i >= 0 {
+			ref = f.URL[i+1:]
+		}
+		if allowTemplates && interpolation.MatchString(ref) && ref == f.Checksum {
+			return nil
+		}
+		sum, err := hex.DecodeString(f.Checksum)
+		if (len(sum) != 20 && len(sum) != 32) || err != nil || ref != f.Checksum {
+			return fmt.Errorf("must be a pinned git URL with checksum")
+		}
+		return nil
+	}
+	if f.Extract != "" && f.Extract != "tar" && f.Extract != "zip" && !(allowTemplates && interpolation.MatchString(f.Extract)) {
+		return fmt.Errorf("unsupported extract %q", f.Extract)
+	}
+	if f.Checksum != "" && !(allowTemplates && interpolation.MatchString(f.Checksum)) {
+		sum, err := hex.DecodeString(strings.TrimPrefix(f.Checksum, "sha256:"))
+		if err != nil || len(sum) != sha256.Size {
+			return fmt.Errorf("checksum must be 64 hex characters, optionally prefixed with sha256:")
+		}
+	}
+	return nil
+}
+
 func validateHTTPS(raw string, allowTemplates bool) error {
 	if allowTemplates && interpolation.MatchString(raw) {
 		return nil

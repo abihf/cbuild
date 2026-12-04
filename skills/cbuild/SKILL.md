@@ -9,7 +9,9 @@ Help translate the target repository's Dockerfile, build scripts, or CI workflow
 
 ## Schema essentials
 
-A spec requires `name` and `image`. Declared `vars` are build arguments; use `${NAME}` in supported spec fields to interpolate them. The frontend does not interpolate `runs` shell scripts—use shell environment/expansion there. Alpine repositories and keyring entries are HTTPS URLs; runtime packages go under `contents.packages`. Build stages live under `contents.builds`, each with a unique `name`, optional absolute `work-dir`, optional `contents.packages`, and optional `contents.files`. Git source files must use a pinned HTTPS Git URL, with the same commit hash in URL fragment and `checksum`:
+A spec requires `name` and `image`. Declared `vars` are build arguments; use `${NAME}` in supported spec fields to interpolate them. The frontend does not interpolate `runs` shell scripts—use shell environment/expansion there. Alpine repositories and keyring entries are HTTPS URLs; runtime packages go under `contents.packages`. Build stages live under `contents.builds`, each with a unique `name`, optional absolute `work-dir`, optional `contents.packages`, and optional `contents.files`. HTTPS file sources (`url: https://...`) are allowed in top-level `contents.files` and per-build `contents.files`, with the same entry schema. Optional `checksum` is 64 hex characters, optionally `sha256:`-prefixed; use `sha256:${VAR}` so an empty var fails validation. `extract: tar` (plain or gzip) or `extract: zip` copies archive contents into `path` keeping their layout; without `extract`, `path` is the destination file and must not already be a directory. Extraction is explicit and not allowed on Git sources. `uid`/`gid` set the owner of copied files, overriding archive ownership, and do not change modes. No fetch step is needed: BuildKit downloads these URLs, so they need no `network: true`. Set a checksum for reproducibility. Extraction removes symlinks and special entries, turns hard-linked names into independent regular files, and clears set-ID bits. Top-level files are not visible inside named builds; a build sees its own stage sources and other builds' content only through explicit `imports`.
+
+Git source files must use a pinned HTTPS Git URL, with the same commit hash in URL fragment and `checksum`:
 
 The following is a fragment for illustrating a build stage; place it under a complete spec's `contents.builds`:
 
@@ -64,6 +66,8 @@ docker buildx build --platform linux/amd64 --builder default \
   --build-arg BUILDKIT_SYNTAX=localhost/cbuild:dev \
   -f image.yaml --load -t app:local .
 ```
+
+HTTPS file sources with `extract` or `checksum` need a frontend built from a checkout that includes them: use the local build above, or a registry tag you have verified includes them.
 
 Before building, verify that the selected builder is the intended local Docker-driver builder and can use the locally loaded frontend. For remote/containerized builders, verify that the frontend tag is reachable by that builder and supports the required schema features. Never publish or push a frontend or workload image unless explicitly asked.
 

@@ -33,7 +33,40 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 		}
 	}
 
-	sources := make(map[string]llb.State)
+	// sources memoizes materialized file sources shared by the root and every build.
+	type fileSource struct {
+		state llb.State
+		from  string
+	}
+	sources := make(map[string]fileSource)
+	copySources := func(dst llb.State, files []spec.Source, owner string) (llb.State, error) {
+		for i, source := range files {
+			key := source.URL + "\x00" + source.Checksum + "\x00" + source.Extract
+			src, ok := sources[key]
+			if !ok {
+				state, from, err := inputs.FileSource(source)
+				if err != nil {
+					return llb.Scratch(), fmt.Errorf("%s files[%d]: %w", owner, i, err)
+				}
+				src = fileSource{state: state, from: from}
+				sources[key] = src
+			}
+			dst = dst.File(llb.Copy(src.state, src.from, source.Path, &llb.CopyInfo{
+				CopyDirContentsOnly: true,
+				CreateDestPath:      true,
+				ChownOpt: &llb.ChownOpt{
+					User:  &llb.UserOpt{UID: source.UID},
+					Group: &llb.UserOpt{UID: source.GID},
+				},
+			}))
+		}
+		return dst, nil
+	}
+	root, err = copySources(root, s.Contents.Files, "contents")
+	if err != nil {
+		return nil, err
+	}
+
 	results := make(map[string]llb.State, len(s.Contents.Builds))
 	builds := make(map[string]spec.Build, len(s.Contents.Builds))
 	for _, b := range s.Contents.Builds {
@@ -73,25 +106,9 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 				return llb.Scratch(), fmt.Errorf("prepare build %q packages: %w", b.Name, err)
 			}
 		}
-		stage := toolchain
-		for _, source := range b.Contents.Files {
-			key := source.URL + "\x00" + source.Checksum
-			state, ok := sources[key]
-			if !ok {
-				state, err = inputs.GitSource(source)
-				if err != nil {
-					return llb.Scratch(), fmt.Errorf("build %q source %q: %w", b.Name, source.URL, err)
-				}
-				sources[key] = state
-			}
-			stage = stage.File(llb.Copy(state, "/", source.Path, &llb.CopyInfo{
-				CopyDirContentsOnly: true,
-				CreateDestPath:      true,
-				ChownOpt: &llb.ChownOpt{
-					User:  &llb.UserOpt{UID: source.UID},
-					Group: &llb.UserOpt{UID: source.GID},
-				},
-			}))
+		stage, err := copySources(toolchain, b.Contents.Files, fmt.Sprintf("build %q", b.Name))
+		if err != nil {
+			return llb.Scratch(), err
 		}
 		selectToolchain := func(packages []string) (llb.State, error) {
 			return inputs.Selected(toolchain, s.Contents.Repositories, s.Contents.Keyring, packages, req.APKRefresh)
