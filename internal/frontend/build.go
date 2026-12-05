@@ -41,7 +41,7 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 	sources := make(map[string]fileSource)
 	copySources := func(dst llb.State, files []spec.Source, owner string) (llb.State, error) {
 		for i, source := range files {
-			key := source.URL + "\x00" + source.Checksum + "\x00" + source.Extract
+			key := fmt.Sprintf("%s\x00%s\x00%s\x00%t", source.URL, source.Checksum, source.Extract, source.KeepGitDir)
 			src, ok := sources[key]
 			if !ok {
 				state, from, err := inputs.FileSource(source)

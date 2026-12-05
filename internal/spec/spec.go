@@ -51,12 +51,13 @@ type BuildContents struct {
 	Files    []Source `yaml:"files"`
 }
 type Source struct {
-	URL      string `yaml:"url"`
-	Checksum string `yaml:"checksum"`
-	Extract  string `yaml:"extract"`
-	Path     string `yaml:"path"`
-	UID      int    `yaml:"uid"`
-	GID      int    `yaml:"gid"`
+	URL        string `yaml:"url"`
+	Checksum   string `yaml:"checksum"`
+	Extract    string `yaml:"extract"`
+	KeepGitDir bool   `yaml:"keep-git-dir"`
+	Path       string `yaml:"path"`
+	UID        int    `yaml:"uid"`
+	GID        int    `yaml:"gid"`
 }
 type Step struct {
 	Name     string    `yaml:"name"`
@@ -333,6 +334,9 @@ func validateSource(f Source, allowTemplates bool) error {
 			return fmt.Errorf("must be a pinned git URL with checksum")
 		}
 		return nil
+	}
+	if f.KeepGitDir && !(allowTemplates && interpolation.MatchString(f.URL)) {
+		return fmt.Errorf("keep-git-dir requires a git source")
 	}
 	if f.Extract != "" && f.Extract != "tar" && f.Extract != "zip" && !(allowTemplates && interpolation.MatchString(f.Extract)) {
 		return fmt.Errorf("unsupported extract %q", f.Extract)

@@ -195,12 +195,35 @@ func TestFileSourcePathSemantics(t *testing.T) {
 	}
 }
 
+func TestGitSourceKeepGitDir(t *testing.T) {
+	const commit = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+	for _, keep := range []bool{false, true} {
+		state, _, err := FileSource(spec.Source{
+			URL: "git+https://example.org/repo.git#" + commit, Checksum: commit, KeepGitDir: keep,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range marshalOps(t, state) {
+			if source := op.GetSource(); source != nil {
+				if got := source.GetAttrs()[pb.AttrKeepGitDir] == "true"; got != keep {
+					t.Fatalf("keep-git-dir = %v, want %v", got, keep)
+				}
+				goto found
+			}
+		}
+		t.Fatal("Git source not found")
+	found:
+	}
+}
+
 func TestFileSourceRejectsMalformedInput(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		src  spec.Source
 	}{
 		{"http scheme", spec.Source{URL: "http://example.org/a.txt"}},
+		{"keep git dir on https", spec.Source{URL: "https://example.org/a.txt", KeepGitDir: true}},
 		{"credentials", spec.Source{URL: "https://user:pass@example.org/a.txt"}},
 		{"no host", spec.Source{URL: "https:///a.txt"}},
 		{"short checksum", spec.Source{URL: "https://example.org/a.txt", Checksum: "abc123"}},

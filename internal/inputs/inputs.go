@@ -418,7 +418,11 @@ func GitSource(source spec.Source) (llb.State, error) {
 	if decodeErr != nil || (len(checksum) != 20 && len(checksum) != 32) {
 		return llb.State{}, fmt.Errorf("Git source checksum must be a full commit ID")
 	}
-	return llb.Git(strings.TrimSuffix(u, "#"+source.Checksum), source.Checksum, llb.GitChecksum(source.Checksum)), nil
+	opts := []llb.GitOption{llb.GitChecksum(source.Checksum)}
+	if source.KeepGitDir {
+		opts = append(opts, llb.KeepGitDir())
+	}
+	return llb.Git(strings.TrimSuffix(u, "#"+source.Checksum), source.Checksum, opts...), nil
 }
 
 // httpFileName is the fixed name of a fetched HTTPS file in its BuildKit state.
@@ -434,6 +438,9 @@ func FileSource(source spec.Source) (llb.State, string, error) {
 		}
 		state, err := GitSource(source)
 		return state, "/", err
+	}
+	if source.KeepGitDir {
+		return llb.State{}, "", fmt.Errorf("keep-git-dir requires a git source")
 	}
 	parsed, err := url.Parse(source.URL)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {

@@ -155,6 +155,8 @@ contents:
   sources keep their commit pin.
 - `extract`: omitted, `tar` (plain or gzip-compressed), or `zip`. Extraction is
   never inferred from the URL or filename, and is not allowed on Git sources.
+- `keep-git-dir`: set to `true` on a Git source to retain its `.git` directory.
+  By default it is omitted. This option is not valid for HTTPS file sources.
 - `path`: without `extract`, the destination file path; it must not already be
   a directory. With `extract`, the destination directory; archive contents are
   copied into it and keep their directory layout.
@@ -169,7 +171,7 @@ stage sources, and content from other builds only through explicit `imports`.
 Reproducibility: an unpinned HTTPS URL can change between builds. BuildKit
 owns the fetch, including redirects and its revalidation of unpinned URLs, so
 set a `checksum` for reproducible builds. Entries in one build graph with the
-same URL, checksum, and extract mode share one materialized source. This is
+same URL, checksum, extract mode, and `keep-git-dir` setting share one materialized source. This is
 graph reuse, not a cache guarantee; BuildKit cache behavior is separate.
 
 No fetch step is needed: BuildKit downloads these sources as part of the build
