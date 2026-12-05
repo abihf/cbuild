@@ -92,6 +92,16 @@ moving repositories, advance the separately named `CBUILD_APK_REFRESH` input,
 for example with `--build-arg CBUILD_APK_REFRESH="$(date +%s)"`; this is separate
 from build metadata and source revision inputs.
 
+APK packages are resolved from the signed repository indexes, then each resolved
+`.apk` is fetched as its own HTTP source keyed by its URL. A refresh changes index
+resolution, so it can select newer package versions and new URLs; archives whose
+URLs are unchanged are reused, subject to BuildKit's HTTP revalidation. The final
+install runs offline against the verified indexes and the staged archives, so it
+never fetches packages itself. There is no persistent APK archive cache: archive
+reuse comes from ordinary BuildKit cache vertices. Exporting with `mode=max` is
+the recommended way to carry them to another builder, but the cross-builder reuse
+of these per-archive vertices is not yet validated.
+
 Selective cache-key steps should project only inputs that affect that operation.
 They require an explicit non-root `work-dir`; cache mounts must not overlap that
 work directory or any declared output source. Names-only glob matches are

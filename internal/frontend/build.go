@@ -27,7 +27,7 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 	bootstrap := inputs.Bootstrap()
 	root := llb.Scratch()
 	if len(s.Contents.Packages) != 0 {
-		root, err = inputs.Runtime(s.Contents.Repositories, s.Contents.Keyring, s.Contents.Packages, req.APKRefresh)
+		root, err = inputs.Runtime(ctx, gw, req.CacheImports, s.Contents.Repositories, s.Contents.Keyring, s.Contents.Packages, req.APKRefresh)
 		if err != nil {
 			return nil, fmt.Errorf("prepare runtime packages: %w", err)
 		}
@@ -101,7 +101,7 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 		}
 		toolchain := inputs.Bootstrap()
 		if len(b.Contents.Packages) != 0 {
-			toolchain, err = inputs.Stage(toolchain, s.Contents.Repositories, s.Contents.Keyring, b.Contents.Packages, req.APKRefresh)
+			toolchain, err = inputs.Stage(ctx, gw, req.CacheImports, toolchain, s.Contents.Repositories, s.Contents.Keyring, b.Contents.Packages, req.APKRefresh)
 			if err != nil {
 				return llb.Scratch(), fmt.Errorf("prepare build %q packages: %w", b.Name, err)
 			}

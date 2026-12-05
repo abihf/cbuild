@@ -22,63 +22,6 @@ func Bootstrap() llb.State {
 	return llb.Image(alpine, llb.Platform(ocispec.Platform{OS: "linux", Architecture: "amd64"}))
 }
 
-// Stage installs signed APKs into an existing Alpine build root. refresh is an explicit
-// cache-busting input (for example CBUILD_APK_REFRESH) for mutable repositories.
-func Stage(base llb.State, repositories, keyring, packages []string, refresh string) (llb.State, error) {
-	if err := validateAPK(repositories, keyring, packages); err != nil {
-		return llb.State{}, err
-	}
-	if len(packages) == 0 {
-		return llb.State{}, fmt.Errorf("APK package list must not be empty")
-	}
-	script := "set -eux; mkdir -p /archives /etc/apk/keys;"
-	script += keyCommands(keyring, "/etc/apk/keys")
-	script += " apk --cache-dir /archives"
-	if refresh != "" {
-		script += " --update-cache"
-	}
-	for _, repo := range repositories {
-		script += " --repository " + shq(repo)
-	}
-	script += " add --cache-packages --"
-	for _, name := range packages {
-		script += " " + shq(name)
-	}
-	run := base.Run(llb.Args([]string{"/bin/sh", "-c", script}),
-		llb.AddEnv("CBUILD_APK_REFRESH", refresh),
-		llb.AddMount("/archives", llb.Scratch(), llb.AsPersistentCacheDir("cbuild-apk-archives", llb.CacheMountLocked)))
-	return run.Root(), nil
-}
-
-// Runtime installs signed APKs into a clean /target root and returns that root filesystem.
-// APK archives and bootstrap tools remain outside /target.
-func Runtime(repositories, keyring, packages []string, refresh string) (llb.State, error) {
-	if err := validateAPK(repositories, keyring, packages); err != nil {
-		return llb.State{}, err
-	}
-	if len(packages) == 0 {
-		return llb.State{}, fmt.Errorf("APK package list must not be empty")
-	}
-	script := "set -eux; mkdir -p /archives /target/etc/apk/keys; cp -a /etc/apk/keys/. /target/etc/apk/keys/;"
-	script += keyCommands(keyring, "/target/etc/apk/keys")
-	script += " apk --root /target --cache-dir /archives"
-	if refresh != "" {
-		script += " --update-cache"
-	}
-	for _, repo := range repositories {
-		script += " --repository " + shq(repo)
-	}
-	script += " add --initdb --cache-packages --"
-	for _, name := range packages {
-		script += " " + shq(name)
-	}
-	run := Bootstrap().Run(llb.Args([]string{"/bin/sh", "-c", script}),
-		llb.AddEnv("CBUILD_APK_REFRESH", refresh),
-		llb.AddMount("/target", llb.Scratch()),
-		llb.AddMount("/archives", llb.Scratch(), llb.AsPersistentCacheDir("cbuild-apk-archives", llb.CacheMountLocked)))
-	return run.GetMount("/target"), nil
-}
-
 // Selected reconstructs only packages named by packages and their installed dependency
 // closure, pinned to the exact identities recorded in full's APK database.
 func Selected(full llb.State, repositories, keyring, packages []string, refresh string) (llb.State, error) {
