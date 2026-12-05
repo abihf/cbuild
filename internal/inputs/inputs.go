@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/abihf/cbuild/internal/spec"
@@ -411,18 +413,19 @@ func validPackageVersion(version string) bool {
 func GitSource(source spec.Source) (llb.State, error) {
 	u := strings.TrimPrefix(source.URL, "git+")
 	parsed, err := url.Parse(u)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != source.Checksum {
-		return llb.State{}, fmt.Errorf("Git source must be HTTPS-pinned to its checksum")
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || (source.Checksum != "" && parsed.Fragment != source.Checksum) {
+		return llb.State{}, fmt.Errorf("Git source must be HTTPS-pinned with a matching optional checksum")
 	}
-	checksum, decodeErr := hex.DecodeString(source.Checksum)
+	ref := parsed.Fragment
+	checksum, decodeErr := hex.DecodeString(ref)
 	if decodeErr != nil || (len(checksum) != 20 && len(checksum) != 32) {
-		return llb.State{}, fmt.Errorf("Git source checksum must be a full commit ID")
+		return llb.State{}, fmt.Errorf("Git source fragment must be a full commit ID")
 	}
-	opts := []llb.GitOption{llb.GitChecksum(source.Checksum)}
+	opts := []llb.GitOption{llb.GitChecksum(ref)}
 	if source.KeepGitDir {
 		opts = append(opts, llb.KeepGitDir())
 	}
-	return llb.Git(strings.TrimSuffix(u, "#"+source.Checksum), source.Checksum, opts...), nil
+	return llb.Git(strings.TrimSuffix(u, "#"+ref), ref, opts...), nil
 }
 
 // httpFileName is the fixed name of a fetched HTTPS file in its BuildKit state.
@@ -433,14 +436,22 @@ const httpFileName = "cbuild-source"
 // path for a plain HTTPS file. Checksums are verified by BuildKit before any extraction runs.
 func FileSource(source spec.Source) (llb.State, string, error) {
 	if strings.HasPrefix(source.URL, "git+") {
-		if source.Extract != "" {
-			return llb.State{}, "", fmt.Errorf("Git source cannot use extract")
+		if source.Extract != "" || source.Mode != "" {
+			return llb.State{}, "", fmt.Errorf("Git source cannot use extract or mode")
 		}
 		state, err := GitSource(source)
 		return state, "/", err
 	}
 	if source.KeepGitDir {
 		return llb.State{}, "", fmt.Errorf("keep-git-dir requires a git source")
+	}
+	mode := uint64(0o644)
+	if source.Mode != "" {
+		var err error
+		mode, err = strconv.ParseUint(source.Mode, 8, 32)
+		if err != nil || mode > 0o7777 || source.Extract != "" {
+			return llb.State{}, "", fmt.Errorf("invalid mode for plain HTTPS file")
+		}
 	}
 	parsed, err := url.Parse(source.URL)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
@@ -459,6 +470,11 @@ func FileSource(source spec.Source) (llb.State, string, error) {
 	download := llb.HTTP(source.URL, opts...)
 	switch source.Extract {
 	case "":
+		if source.Mode != "" {
+			download = llb.Scratch().File(llb.Copy(download, "/"+httpFileName, "/"+httpFileName, &llb.CopyInfo{
+				Mode: &llb.ChmodOpt{Mode: os.FileMode(mode)},
+			}))
+		}
 		return download, "/" + httpFileName, nil
 	case "tar", "zip":
 		return extractArchive(download, source.Extract), "/", nil

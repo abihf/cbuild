@@ -151,12 +151,15 @@ contents:
 - `checksum`: optional for HTTPS sources; 64 hex characters, optionally
   prefixed with `sha256:`. BuildKit verifies it before the bytes are copied or
   extracted, so a mismatch fails the build. Use `sha256:${VAR}` so an empty
-  variable fails validation instead of leaving the download unpinned. Git
-  sources keep their commit pin.
+  variable fails validation instead of leaving the download unpinned. For Git
+  sources, the URL fragment must be a full commit ID; `checksum` is optional
+  and, if supplied, must match that ID.
 - `extract`: omitted, `tar` (plain or gzip-compressed), or `zip`. Extraction is
   never inferred from the URL or filename, and is not allowed on Git sources.
 - `keep-git-dir`: set to `true` on a Git source to retain its `.git` directory.
   By default it is omitted. This option is not valid for HTTPS file sources.
+- `mode`: octal file permissions for a plain HTTPS file, for example `"0755"`.
+  Defaults to `0644`; not allowed for Git sources or extracted archives.
 - `path`: without `extract`, the destination file path; it must not already be
   a directory. With `extract`, the destination directory; archive contents are
   copied into it and keep their directory layout.
@@ -171,12 +174,12 @@ stage sources, and content from other builds only through explicit `imports`.
 Reproducibility: an unpinned HTTPS URL can change between builds. BuildKit
 owns the fetch, including redirects and its revalidation of unpinned URLs, so
 set a `checksum` for reproducible builds. Entries in one build graph with the
-same URL, checksum, extract mode, and `keep-git-dir` setting share one materialized source. This is
+same URL, checksum, extract mode, `keep-git-dir` setting, and mode share one materialized source. This is
 graph reuse, not a cache guarantee; BuildKit cache behavior is separate.
 
 No fetch step is needed: BuildKit downloads these sources as part of the build
 graph, so they do not need `network: true`, and no pipeline step performs the
-download. A plain download is mode 0644. Extraction runs in an isolated step
+download. A plain download defaults to mode 0644. Extraction runs in an isolated step
 with no network, a read-only input and root, an unprivileged user, and a fresh
 writable output. Afterwards the output holds only regular files and
 directories: symlinks and special entries (devices, FIFOs, and similar) are

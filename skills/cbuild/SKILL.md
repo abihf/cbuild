@@ -11,7 +11,9 @@ Help translate the target repository's Dockerfile, build scripts, or CI workflow
 
 A spec requires `name` and `image`. Declared `vars` are build arguments; use `${NAME}` in supported spec fields to interpolate them. The frontend does not interpolate `runs` shell scripts—use shell environment/expansion there. Alpine repositories and keyring entries are HTTPS URLs; runtime packages go under `contents.packages`. Build stages live under `contents.builds`, each with a unique `name`, optional absolute `work-dir`, optional `contents.packages`, and optional `contents.files`. HTTPS file sources (`url: https://...`) are allowed in top-level `contents.files` and per-build `contents.files`, with the same entry schema. Optional `checksum` is 64 hex characters, optionally `sha256:`-prefixed; use `sha256:${VAR}` so an empty var fails validation. `extract: tar` (plain or gzip) or `extract: zip` copies archive contents into `path` keeping their layout; without `extract`, `path` is the destination file and must not already be a directory. Extraction is explicit and not allowed on Git sources. `uid`/`gid` set the owner of copied files, overriding archive ownership, and do not change modes. No fetch step is needed: BuildKit downloads these URLs, so they need no `network: true`. Set a checksum for reproducibility. Extraction removes symlinks and special entries, turns hard-linked names into independent regular files, and clears set-ID bits. Top-level files are not visible inside named builds; a build sees its own stage sources and other builds' content only through explicit `imports`.
 
-Git source files must use a pinned HTTPS Git URL, with the same commit hash in URL fragment and `checksum`. Set `keep-git-dir: true` to retain `.git` (omitted by default):
+Plain HTTPS file sources can set an octal `mode`, such as `"0755"`; the default is `0644`. Mode is not supported for Git sources or extracted archives.
+
+Git source files must use an HTTPS Git URL with a full commit hash in its fragment. `checksum` is optional, but must match the commit if supplied. Set `keep-git-dir: true` to retain `.git` (omitted by default).
 
 The following is a fragment for illustrating a build stage; place it under a complete spec's `contents.builds`:
 
@@ -22,7 +24,6 @@ The following is a fragment for illustrating a build stage; place it under a com
     packages: [go]
     files:
       - url: git+https://github.com/example/app.git#0123456789abcdef0123456789abcdef01234567
-        checksum: 0123456789abcdef0123456789abcdef01234567
         path: /src/app
   pipeline:
     - name: compile

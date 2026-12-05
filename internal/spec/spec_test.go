@@ -143,9 +143,11 @@ func TestHTTPSSourceValidation(t *testing.T) {
 	gitSum := strings.Repeat("b", 40)
 	valid := []string{
 		"url: https://example.org/release.txt\npath: /app/release.txt",
+		"url: https://example.org/release.txt\nmode: '0755'\npath: /app/release.txt",
 		"url: https://example.org/bundle.tar.gz\nchecksum: sha256:" + sum + "\nextract: tar\npath: /src/bundle",
 		"url: https://example.org/assets.zip\nchecksum: " + sum + "\nextract: zip\npath: /app/assets",
 		"url: git+https://example.org/repo.git#" + gitSum + "\nchecksum: " + gitSum + "\npath: /src/repo",
+		"url: git+https://example.org/repo.git#" + gitSum + "\npath: /src/repo",
 		"url: git+https://example.org/repo.git#" + gitSum + "\nchecksum: " + gitSum + "\nkeep-git-dir: true\npath: /src/repo",
 	}
 	invalid := []string{
@@ -153,6 +155,12 @@ func TestHTTPSSourceValidation(t *testing.T) {
 		"url: https://example.org/x\nchecksum: " + sum[1:] + "\npath: /x",
 		"url: https://example.org/x\nchecksum: sha256:" + strings.Repeat("g", 64) + "\npath: /x",
 		"url: https://example.org/x\nextract: gzip\npath: /x",
+		"url: git+https://example.org/repo.git#main\npath: /src/repo",
+		"url: git+https://example.org/repo.git#" + gitSum + "\nchecksum: " + strings.Repeat("a", 40) + "\npath: /src/repo",
+		"url: https://example.org/x\nmode: '888'\npath: /x",
+		"url: https://example.org/x\nmode: '10000'\npath: /x",
+		"url: https://example.org/x\nextract: tar\nmode: '0755'\npath: /x",
+		"url: git+https://example.org/repo.git#" + gitSum + "\nchecksum: " + gitSum + "\nmode: '0755'\npath: /src/repo",
 		"url: https://example.org/x\nkeep-git-dir: true\npath: /x",
 		"url: git+https://example.org/repo.git#" + gitSum + "\nchecksum: " + gitSum + "\nextract: tar\npath: /src/repo",
 	}

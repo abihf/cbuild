@@ -55,6 +55,7 @@ type Source struct {
 	Checksum   string `yaml:"checksum"`
 	Extract    string `yaml:"extract"`
 	KeepGitDir bool   `yaml:"keep-git-dir"`
+	Mode       string `yaml:"mode"`
 	Path       string `yaml:"path"`
 	UID        int    `yaml:"uid"`
 	GID        int    `yaml:"gid"`
@@ -319,6 +320,9 @@ func validateSource(f Source, allowTemplates bool) error {
 		}
 	}
 	if strings.HasPrefix(f.URL, "git+") {
+		if f.Mode != "" {
+			return fmt.Errorf("mode is only allowed for plain HTTPS files")
+		}
 		if f.Extract != "" {
 			return fmt.Errorf("git source cannot use extract")
 		}
@@ -326,17 +330,28 @@ func validateSource(f Source, allowTemplates bool) error {
 		if i := strings.LastIndexByte(f.URL, '#'); i >= 0 {
 			ref = f.URL[i+1:]
 		}
-		if allowTemplates && interpolation.MatchString(ref) && ref == f.Checksum {
+		if allowTemplates && (interpolation.MatchString(ref) || interpolation.MatchString(f.Checksum)) {
 			return nil
 		}
-		sum, err := hex.DecodeString(f.Checksum)
-		if (len(sum) != 20 && len(sum) != 32) || err != nil || ref != f.Checksum {
-			return fmt.Errorf("must be a pinned git URL with checksum")
+		sum, err := hex.DecodeString(ref)
+		if (len(sum) != 20 && len(sum) != 32) || err != nil || (f.Checksum != "" && ref != f.Checksum) {
+			return fmt.Errorf("must be a commit-pinned git URL with matching optional checksum")
 		}
 		return nil
 	}
 	if f.KeepGitDir && !(allowTemplates && interpolation.MatchString(f.URL)) {
 		return fmt.Errorf("keep-git-dir requires a git source")
+	}
+	if f.Mode != "" {
+		if f.Extract != "" && !(allowTemplates && interpolation.MatchString(f.Extract)) {
+			return fmt.Errorf("mode is only allowed for plain HTTPS files")
+		}
+		if !(allowTemplates && interpolation.MatchString(f.Mode)) {
+			mode, err := strconv.ParseUint(f.Mode, 8, 32)
+			if err != nil || mode > 07777 {
+				return fmt.Errorf("invalid mode %q", f.Mode)
+			}
+		}
 	}
 	if f.Extract != "" && f.Extract != "tar" && f.Extract != "zip" && !(allowTemplates && interpolation.MatchString(f.Extract)) {
 		return fmt.Errorf("unsupported extract %q", f.Extract)

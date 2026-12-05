@@ -2,6 +2,7 @@ package inputs
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -82,6 +83,29 @@ func TestFileSourceUnpinnedPlainFileMetadata(t *testing.T) {
 	}
 	if got, ok := attrs[pb.AttrHTTPChecksum]; ok {
 		t.Errorf("unpinned source has checksum attr %q", got)
+	}
+}
+
+func TestFileSourceMode(t *testing.T) {
+	for _, mode := range []string{"0755", "0000"} {
+		state, _, err := FileSource(spec.Source{URL: "https://example.org/file", Mode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found bool
+		for _, op := range marshalOps(t, state) {
+			if file := op.GetFile(); file != nil {
+				for _, action := range file.GetActions() {
+					if copy := action.GetCopy(); copy != nil {
+						want, _ := strconv.ParseInt(mode, 8, 32)
+						found = copy.GetMode() == int32(want)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("mode %s not set on copy", mode)
+		}
 	}
 }
 
@@ -181,7 +205,7 @@ func TestFileSourcePathSemantics(t *testing.T) {
 		{"plain file", spec.Source{URL: "https://example.org/a.txt", Path: "/app/a.txt"}, "/cbuild-source"},
 		{"tar tree", spec.Source{URL: "https://example.org/a.tar", Extract: "tar", Path: "/app"}, "/"},
 		{"zip tree", spec.Source{URL: "https://example.org/a.zip", Extract: "zip", Path: "/app"}, "/"},
-		{"git tree", spec.Source{URL: "git+https://example.org/repo.git#" + gitCommit, Checksum: gitCommit}, "/"},
+		{"git tree", spec.Source{URL: "git+https://example.org/repo.git#" + gitCommit}, "/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, path, err := FileSource(tc.src)
@@ -217,6 +241,23 @@ func TestGitSourceKeepGitDir(t *testing.T) {
 	}
 }
 
+func TestGitSourceWithoutChecksum(t *testing.T) {
+	const commit = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+	state, _, err := FileSource(spec.Source{URL: "git+https://example.org/repo.git#" + commit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range marshalOps(t, state) {
+		if source := op.GetSource(); source != nil {
+			if source.GetAttrs()[pb.AttrGitChecksum] != commit {
+				t.Fatalf("Git checksum = %q", source.GetAttrs()[pb.AttrGitChecksum])
+			}
+			return
+		}
+	}
+	t.Fatal("Git source not found")
+}
+
 func TestFileSourceRejectsMalformedInput(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -230,8 +271,11 @@ func TestFileSourceRejectsMalformedInput(t *testing.T) {
 		{"non-hex checksum", spec.Source{URL: "https://example.org/a.txt", Checksum: strings.Repeat("z", 64)}},
 		{"short prefixed checksum", spec.Source{URL: "https://example.org/a.txt", Checksum: "sha256:" + helloSHA256[1:]}},
 		{"unknown extract", spec.Source{URL: "https://example.org/a.gz", Extract: "gzip"}},
+		{"invalid mode", spec.Source{URL: "https://example.org/a.txt", Mode: "888"}},
+		{"archive mode", spec.Source{URL: "https://example.org/a.tar", Extract: "tar", Mode: "0755"}},
 		{"git with extract", spec.Source{URL: "git+https://example.org/repo.git#" + helloSHA256[:40], Checksum: helloSHA256[:40], Extract: "tar"}},
 		{"unpinned git", spec.Source{URL: "git+https://example.org/repo.git"}},
+		{"git checksum mismatch", spec.Source{URL: "git+https://example.org/repo.git#" + helloSHA256[:40], Checksum: strings.Repeat("a", 40)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := FileSource(tc.src); err == nil {
