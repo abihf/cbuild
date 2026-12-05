@@ -68,6 +68,7 @@ func Lower(stage, toolchain llb.State, selectToolchain func([]string) (llb.State
 
 func ordinary(stage llb.State, step spec.Step, buildEnv, vars map[string]string, workDir, buildName string, results map[string]llb.State, cacheNamespace string) llb.State {
 	opts := []llb.RunOption{
+		llb.WithCustomName("cbuild: " + step.Name),
 		llb.Args([]string{"sh", "-c", "set -eux -o pipefail\n" + step.Runs}),
 		llb.Dir(workDir),
 		llb.Network(networkMode(step.Network)),
@@ -113,6 +114,7 @@ func selective(stage, toolchain llb.State, selectToolchain func([]string) (llb.S
 		producer := namesScript(key.Globs, workDir)
 		produced := toolchain.Run(
 			llb.Args([]string{"sh", "-c", producer}),
+			llb.WithCustomName("cbuild: "+step.Name+" (select globs)"),
 			llb.Network(llb.NetModeNone),
 			llb.AddMount("/input", stage, llb.Readonly),
 			llb.AddMount("/out", llb.Scratch()),
@@ -129,6 +131,7 @@ func selective(stage, toolchain llb.State, selectToolchain func([]string) (llb.S
 	}
 	run := "set -eux -o pipefail\n" + copyIn + "\n" + step.Runs
 	opts := []llb.RunOption{
+		llb.WithCustomName("cbuild: " + step.Name),
 		llb.Args([]string{"sh", "-c", run}),
 		llb.Dir(workDir),
 		llb.Network(networkMode(step.Network)),
@@ -144,9 +147,9 @@ func selective(stage, toolchain llb.State, selectToolchain func([]string) (llb.S
 
 	current := stage
 	for _, out := range step.Outputs {
-		current = current.File(llb.Rm(out.Target, llb.WithAllowNotFound(true)))
+		current = current.File(llb.Rm(out.Target, llb.WithAllowNotFound(true)), llb.WithCustomName("cbuild: "+step.Name+" (outputs)"))
 		current = current.File(llb.Copy(result, out.Source, out.Target,
-			&llb.CopyInfo{CreateDestPath: true}, llb.WithUIDGID(out.UID, out.GID)))
+			&llb.CopyInfo{CreateDestPath: true}, llb.WithUIDGID(out.UID, out.GID)), llb.WithCustomName("cbuild: "+step.Name+" (outputs)"))
 	}
 	return current, nil
 }

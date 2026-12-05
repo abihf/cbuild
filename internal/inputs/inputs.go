@@ -421,7 +421,7 @@ func GitSource(source spec.Source) (llb.State, error) {
 	if decodeErr != nil || (len(checksum) != 20 && len(checksum) != 32) {
 		return llb.State{}, fmt.Errorf("Git source fragment must be a full commit ID")
 	}
-	opts := []llb.GitOption{llb.GitChecksum(ref)}
+	opts := []llb.GitOption{llb.GitChecksum(ref), llb.WithCustomName("cbuild: " + source.URL)}
 	if source.KeepGitDir {
 		opts = append(opts, llb.KeepGitDir())
 	}
@@ -459,7 +459,7 @@ func FileSource(source spec.Source) (llb.State, string, error) {
 	}
 	// BuildKit fetches HTTP files as 0600 root-owned by default, which the unprivileged extractor
 	// cannot read. Plain files get the same explicit 0644, so downloads are readable by workloads.
-	opts := []llb.HTTPOption{llb.Filename(httpFileName), llb.Chmod(0o644)}
+	opts := []llb.HTTPOption{llb.Filename(httpFileName), llb.Chmod(0o644), llb.WithCustomName("cbuild: " + source.URL)}
 	if source.Checksum != "" {
 		dgst, err := httpChecksum(source.Checksum)
 		if err != nil {
@@ -473,11 +473,11 @@ func FileSource(source spec.Source) (llb.State, string, error) {
 		if source.Mode != "" {
 			download = llb.Scratch().File(llb.Copy(download, "/"+httpFileName, "/"+httpFileName, &llb.CopyInfo{
 				Mode: &llb.ChmodOpt{Mode: os.FileMode(mode)},
-			}))
+			}), llb.WithCustomName("cbuild: "+source.URL))
 		}
 		return download, "/" + httpFileName, nil
 	case "tar", "zip":
-		return extractArchive(download, source.Extract), "/", nil
+		return extractArchive(download, source.Extract, source.URL), "/", nil
 	default:
 		return llb.State{}, "", fmt.Errorf("unsupported extract %q", source.Extract)
 	}
@@ -497,13 +497,13 @@ func httpChecksum(checksum string) (digest.Digest, error) {
 
 // extractArchive unpacks archive into a fresh scratch output. Extraction runs as an unprivileged
 // user with no network, a read-only root and a read-only input; only /out is writable.
-func extractArchive(archive llb.State, format string) llb.State {
+func extractArchive(archive llb.State, format, url string) llb.State {
 	prepare := Bootstrap().Network(llb.NetModeNone).Run(llb.Args([]string{"/bin/sh", "-c", "set -eu; mkdir -p /out; chown 65534:65534 /out"}),
 		llb.WithCustomName("cbuild: prepare archive output"),
 		llb.AddMount("/out", llb.Scratch()))
 	extract := Bootstrap().User("65534:65534").Network(llb.NetModeNone).Run(
 		llb.Args([]string{"/bin/sh", "-c", archiveScript, "cbuild-extract", format, "/input/" + httpFileName}),
-		llb.WithCustomName("cbuild: extract "+format+" archive"),
+		llb.WithCustomName("cbuild: extract "+url),
 		llb.ReadonlyRootFS(),
 		llb.AddMount("/input", archive, llb.Readonly),
 		llb.AddMount("/out", prepare.GetMount("/out")))

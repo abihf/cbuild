@@ -109,6 +109,33 @@ func TestFileSourceMode(t *testing.T) {
 	}
 }
 
+func TestFileSourceNames(t *testing.T) {
+	const commit = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+	for _, source := range []spec.Source{
+		{URL: "https://example.org/file"},
+		{URL: "https://example.org/file.tar", Extract: "tar"},
+		{URL: "git+https://example.org/repo.git#" + commit},
+	} {
+		state, _, err := FileSource(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		def, err := state.Marshal(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, meta := range def.Metadata {
+			if meta.Description["llb.customname"] == "cbuild: "+source.URL {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing source name for %s", source.URL)
+		}
+	}
+}
+
 func TestFileSourcePinnedChecksumIsNormalized(t *testing.T) {
 	want := "sha256:" + helloSHA256
 	for _, checksum := range []string{

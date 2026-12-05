@@ -1,11 +1,41 @@
 package pipeline
 
 import (
+	"context"
 	"testing"
 
 	"github.com/abihf/cbuild/internal/spec"
 	"github.com/moby/buildkit/client/llb"
 )
+
+func TestPipelineStepNames(t *testing.T) {
+	for _, selective := range []bool{false, true} {
+		step := spec.Step{Name: "compile app", Runs: "true"}
+		if selective {
+			step.CacheKey = &spec.CacheKey{}
+			step.Outputs = []spec.Output{{Source: "/work/out", Target: "/out"}}
+		}
+		state, err := Lower(llb.Scratch(), llb.Scratch(), nil, spec.Build{
+			Name: "app", WorkDir: "/work", Pipeline: []spec.Step{step},
+		}, nil, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		def, err := state.Marshal(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, meta := range def.Metadata {
+			if meta.Description["llb.customname"] == "cbuild: compile app" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("selective=%t: missing pipeline name", selective)
+		}
+	}
+}
 
 func TestLowerRejectsUnsafeSelectivePaths(t *testing.T) {
 	for _, tc := range []struct {

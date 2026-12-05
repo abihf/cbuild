@@ -58,7 +58,7 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 					User:  &llb.UserOpt{UID: source.UID},
 					Group: &llb.UserOpt{UID: source.GID},
 				},
-			}))
+			}), llb.WithCustomName("cbuild: "+source.URL))
 		}
 		return dst, nil
 	}
@@ -142,7 +142,7 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode OCI image config: %w", err)
 	}
-	def, err := root.Marshal(ctx, llb.Platform(req.Platform), llb.WithCustomName("cbuild: "+s.Name))
+	def, err := root.Marshal(ctx, llb.Platform(req.Platform))
 	if err != nil {
 		return nil, fmt.Errorf("marshal image graph: %w", err)
 	}
