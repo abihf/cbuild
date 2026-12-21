@@ -21,13 +21,12 @@ const (
 	scheme      = `[Hh][Tt][Tt][Pp][Ss]`
 
 	// A path segment is non-empty and not "." or "..". segNoBS also rejects
-	// backslash, which Go rejects for relative cache-key patterns.
+	// backslash, which Go rejects for relative copy filters.
 	seg     = `(?:[^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+)`
 	segNoBS = `(?:[^/.\\][^/\\]*|\.[^/.\\][^/\\]*|\.\.[^/\\]+)`
 
-	absPath     = `/` + seg + `(?:/` + seg + `)*`
-	relPattern  = `\.|` + segNoBS + `(?:/` + segNoBS + `)*`
-	globPattern = `\.|/|/?` + segNoBS + `(?:/` + segNoBS + `)*`
+	absPath    = `/` + seg + `(?:/` + seg + `)*`
+	relPattern = `\.|` + segNoBS + `(?:/` + segNoBS + `)*`
 
 	// Repository and keyring URLs keep the lowercase https:// prefix that
 	// inputs.validateAPK checks case-sensitively, and may carry userinfo.
@@ -44,7 +43,7 @@ const (
 	portBody = `\+?[0-9]+/(?:tcp|udp)`
 )
 
-// filesPattern rejects a leading slash before the template allowance, as Go does.
+// filesPattern is a copy include/exclude filter. It rejects a leading slash before the template allowance, as Go does.
 const filesPattern = `^(?:` + relPattern + `|(?:[^/][\s\S]*)?` + tmplRef + `[\s\S]*)$`
 
 // pattern anchors body. tmpl also accepts any template value, and empty also accepts "".
@@ -182,15 +181,13 @@ func applyRules(root *jsonschema.Schema) error {
 	e.prop(build, "work-dir").Pattern = pattern(absPath, true, true)
 
 	source := e.def("Source")
-	source.Required = []string{"url", "path"}
-	e.prop(source, "path").Pattern = pattern(absPath, true, false)
+	source.Required = []string{"name", "url"}
+	e.prop(source, "name").MinLength = u64(1)
 	e.prop(source, "extract").AnyOf = []*jsonschema.Schema{
 		{Enum: []any{"", "tar", "zip"}},
 		{Type: "string", Pattern: tmplAny},
 	}
 	e.prop(source, "mode").Pattern = pattern(modeBody, true, true)
-	idRange(e.prop(source, "uid"), 0)
-	idRange(e.prop(source, "gid"), 0)
 	source.AllOf = []*jsonschema.Schema{
 		{ // Git sources take no mode or extract; their URL is HTTPS-shaped.
 			If: props([]string{"url"}, on("url", &jsonschema.Schema{Type: "string", Pattern: `^git\+`})),
@@ -225,16 +222,32 @@ func applyRules(root *jsonschema.Schema) error {
 	step := e.def("Step")
 	step.Required = []string{"name"}
 	e.prop(step, "name").MinLength = u64(1)
-	step.Properties.Set("cache-key", &jsonschema.Schema{OneOf: []*jsonschema.Schema{
-		e.prop(step, "cache-key"),
-		{Type: "null"},
-	}})
+	e.prop(step, "runs").MinLength = u64(1)
+	e.prop(step, "environment").PropertyNames = match(varName, false, false)
+	// Exactly one of runs or copy.
+	step.OneOf = []*jsonschema.Schema{props([]string{"runs"}), props([]string{"copy"})}
 	step.AllOf = []*jsonschema.Schema{
-		{ // Outputs are cached, so a step that declares them needs a cache key.
-			If:   props([]string{"outputs"}, on("outputs", &jsonschema.Schema{Type: "array", MinItems: u64(1)})),
-			Then: props([]string{"cache-key"}, on("cache-key", &jsonschema.Schema{Type: "object"})),
+		{ // Copy steps take none of the run-only fields.
+			If: props([]string{"copy"}),
+			Then: props(nil,
+				on("network", &jsonschema.Schema{Const: false}),
+				on("caches", &jsonschema.Schema{MaxItems: u64(0)}),
+				on("imports", &jsonschema.Schema{MaxItems: u64(0)}),
+				on("environment", &jsonschema.Schema{MaxProperties: u64(0)}),
+			),
 		},
 	}
+
+	copyDef := e.def("Copy")
+	copyDef.Required = []string{"from", "target"}
+	e.prop(copyDef, "from").MinLength = u64(1)
+	e.prop(copyDef, "source").Pattern = pattern(`/|`+absPath, true, true) // "/" equals omitting source for trees
+	e.prop(copyDef, "target").Pattern = pattern(absPath, true, false)
+	e.items(e.prop(copyDef, "include")).Pattern = filesPattern
+	e.items(e.prop(copyDef, "exclude")).Pattern = filesPattern
+	e.prop(copyDef, "mode").Pattern = pattern(modeBody, true, true)
+	idRange(e.prop(copyDef, "uid"), 0)
+	idRange(e.prop(copyDef, "gid"), 0)
 
 	cache := e.def("Cache")
 	cache.Required = []string{"path"}
@@ -253,11 +266,6 @@ func applyRules(root *jsonschema.Schema) error {
 	e.prop(output, "target").Pattern = pattern(absPath, true, false)
 	idRange(e.prop(output, "uid"), 0)
 	idRange(e.prop(output, "gid"), 0)
-
-	cacheKey := e.def("CacheKey")
-	e.items(e.prop(cacheKey, "files")).Pattern = filesPattern
-	e.items(e.prop(cacheKey, "globs")).Pattern = pattern(globPattern, true, false)
-	e.items(e.prop(cacheKey, "vars")).Pattern = pattern(varName, true, false)
 
 	return e.err
 }

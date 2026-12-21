@@ -20,19 +20,14 @@ type schemaDoc struct {
 		AdditionalProperties *bool `json:"additionalProperties"`
 		Properties           map[string]struct {
 			Pattern string `json:"pattern"`
-			OneOf   []struct {
-				Type string `json:"type"`
-			} `json:"oneOf"`
 		} `json:"properties"`
+		OneOf []struct {
+			Required []string `json:"required"`
+		} `json:"oneOf"`
 		AllOf []struct {
 			If struct {
-				Properties map[string]struct {
-					MinItems int `json:"minItems"`
-				} `json:"properties"`
-			} `json:"if"`
-			Then struct {
 				Required []string `json:"required"`
-			} `json:"then"`
+			} `json:"if"`
 		} `json:"allOf"`
 	} `json:"$defs"`
 }
@@ -65,19 +60,11 @@ func TestSchemaMatchesCheckedInAndEmitsConstraints(t *testing.T) {
 	if step.AdditionalProperties == nil || *step.AdditionalProperties {
 		t.Error("Step object is not closed")
 	}
-	nullable := false
-	for _, alt := range step.Properties["cache-key"].OneOf {
-		nullable = nullable || alt.Type == "null"
+	if len(step.OneOf) != 2 || !reflect.DeepEqual(step.OneOf[0].Required, []string{"runs"}) || !reflect.DeepEqual(step.OneOf[1].Required, []string{"copy"}) {
+		t.Errorf("Step oneOf = %+v, want exactly one of runs or copy", step.OneOf)
 	}
-	if !nullable {
-		t.Error("Step cache-key does not accept null")
-	}
-	if len(step.AllOf) == 0 {
-		t.Fatal("Step has no conditional rules")
-	}
-	outputs := step.AllOf[0]
-	if outputs.If.Properties["outputs"].MinItems != 1 || !reflect.DeepEqual(outputs.Then.Required, []string{"cache-key"}) {
-		t.Errorf("nonempty outputs rule = %+v, want outputs minItems 1 requiring cache-key", outputs)
+	if len(step.AllOf) == 0 || !reflect.DeepEqual(step.AllOf[0].If.Required, []string{"copy"}) {
+		t.Errorf("Step has no copy conditional rule")
 	}
 
 	// Portability sample: the emitted work-dir pattern must be valid RE2 and keep its shape.

@@ -5,45 +5,96 @@ vars:
   SELECTED: kept
   OTHER: first
   KEY: input
+  IGNORED: ignored-v1
   EXTRA_NAME: extra.txt
 contents:
   repositories:
     - https://dl-cdn.alpinelinux.org/alpine/v3.24/main
   packages: [busybox-binsh, ca-certificates-bundle]
+  copy:
+    - from: consumer
+      source: /app/artifact
+      target: /payload/artifact
+      mode: "0640"
+      uid: 65532
+      gid: 65532
+      link: true
   builds:
-    - name: smoke
+    - name: producer
       work-dir: /work
       contents:
         packages: [busybox-binsh]
       pipeline:
         - name: prepare
+          environment:
+            KEY: ${KEY}
+            IGNORED: ${IGNORED}
+            EXTRA_NAME: ${EXTRA_NAME}
           runs: |
-            printf '%s\n' "$KEY" > key.txt
-            printf '%s\n' "$OTHER" > "$EXTRA_NAME"
-        - name: isolated
-          cache-key:
-            files: [key.txt]
-            globs: ['*.txt']
-            vars: [SELECTED]
+            : primed-cache-matrix-v1-producer
+            test -z "${OTHER-}"
+            mkdir -p tree/nested
+            printf '%s\n' "$KEY" > tree/manifest.txt
+            chmod 0600 tree/manifest.txt
+            printf 'nested\n' > tree/nested/data.txt
+            printf '%s\n' "$IGNORED" > tree/ignored.txt
+            printf 'extra\n' > "tree/$EXTRA_NAME"
+            printf 'config-v1\n' > tree/config.txt
+            chmod 0600 tree/config.txt
+    - name: consumer
+      work-dir: /app
+      contents:
+        packages: [busybox-binsh]
+      pipeline:
+        - name: copy manifests
+          copy:
+            from: producer
+            source: /work/tree
+            include: [manifest.txt, nested/data.txt]
+            target: /app
+        - name: install
           runs: |
-            : primed-cache-matrix-v1
-            test ! -e extra.txt
-            test "${OTHER-unset}" = unset
-            test -e /__cbuild_globs/manifest
-            printf '%s:' "$SELECTED" > /artifact
-            : changed-script
-            cat key.txt >> /artifact
-          outputs:
-            - source: /artifact
-              target: /work/artifact
-        - name: check-current
+            : primed-cache-matrix-v1-install
+            cat manifest.txt nested/data.txt > install.out
+        - name: copy source
+          copy:
+            from: producer
+            source: /work/tree
+            exclude: [ignored.txt]
+            target: /app
+        - name: prepare release
           runs: |
-            test -f "$EXTRA_NAME"
-            test "$(cat artifact)" = "$SELECTED:$KEY"
-            cp artifact /built
+            mkdir -p releases/v1
+            ln -s releases/v1 current
+        - name: copy config
+          copy:
+            from: producer
+            source: /work/tree/config.txt
+            target: /app/current/config.txt
+            mode: "0640"
+            uid: 1000
+            gid: 1000
+            link: false
+        - name: build
+          environment:
+            SELECTED: ${SELECTED}
+          runs: |
+            : primed-cache-matrix-v1-build
+            test -f install.out
+            test "$(cat install.out)" = "$(cat manifest.txt nested/data.txt)"
+            test -L current
+            test "$(cat current/config.txt)" = config-v1
+            test "$(stat -c "%a %u:%g" releases/v1/config.txt)" = "640 1000:1000"
+            test "$(stat -c %a manifest.txt)" = 600
+            test ! -e ignored.txt
+            ls -A > files.txt
+            printf '%s:' "$SELECTED" > artifact
+            cat manifest.txt >> artifact
       outputs:
-        - source: /built
+        - source: /app/artifact
           target: /result
+        - source: /app/files.txt
+          target: /files.txt
 accounts:
   run-as: smoke
   users:
@@ -54,4 +105,4 @@ paths:
   - {type: directory, path: /config, uid: 65532, gid: 65532}
 work-dir: /config
 entrypoint: [/bin/sh, -c]
-cmd: ['test "$(id -u)" = 65532; test -w /config; test -s /etc/ssl/certs/ca-certificates.crt; cat /result']
+cmd: ['set -e; test "$(id -u)" = 65532; test -w /config; test -s /etc/ssl/certs/ca-certificates.crt; test "$(stat -c "%a %u:%g" /payload/artifact)" = "640 65532:65532"; test "$(cat /result)" = "$(cat /payload/artifact)"; cat /result']

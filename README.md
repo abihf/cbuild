@@ -108,16 +108,26 @@ The schema checks structure: known keys, required fields, types, common
 patterns, and local conditional rules. It does not resolve `${VAR}` values or
 template expansion. cbuild still checks the final resolved values and
 cross-object rules, such as unique names, import references and cycles, Git
-ref and checksum agreement, cache glob validity, and port ranges. Passing the
+ref and checksum agreement, copy references, and port ranges. Passing the
 schema does not guarantee that the build will succeed.
 
 ## Cache and repeatability
 
 For CI, export and import a registry result cache with `mode=max` so intermediate
-step results (including expensive restores) survive ephemeral builders. Cache
-mounts are only accelerators: a newly created builder may have empty mounts and
+step results (including dependency installs) survive ephemeral builders:
+
+```sh
+: "${CACHE_REF:?Set CACHE_REF to a registry cache reference}"
+docker buildx build \
+  --cache-from "type=registry,ref=$CACHE_REF" \
+  --cache-to "type=registry,ref=$CACHE_REF,mode=max" \
+  -f example/adguardhome/image.yaml --load -t adguardhome:local .
+```
+
+Cache mounts are only accelerators: a newly created builder may have empty mounts and
 must still build using imported result cache and durable step outputs. Keep
-required artifacts in declared outputs, never solely in a cache mount.
+required artifacts in declared outputs or runtime copies, never solely in a
+cache mount.
 
 Steps that fetch dependencies need `network: true`. Prefer pinned sources and
 lockfiles, and use frozen/immutable install modes. Network responses are not
@@ -138,62 +148,34 @@ reuse comes from ordinary BuildKit cache vertices. Exporting with `mode=max` is
 the recommended way to carry them to another builder, but the cross-builder reuse
 of these per-archive vertices is not yet validated.
 
-Selective cache-key steps should project only inputs that affect that operation.
-They require an explicit non-root `work-dir`; cache mounts must not overlap that
-work directory or any declared output source. Names-only glob matches are
-available as a sorted, stage-root-relative, NUL-delimited manifest at
-`/__cbuild_globs/manifest`. Relative names-only patterns start at `work-dir`;
-absolute patterns start at the stage root. The walk does not follow symlinks,
-but a matching symlink contributes its own name. A nonempty glob declaration
-always creates the manifest; if nothing matches, it is present but empty. The
-`**` pattern matches zero or more path components. In names-only patterns, `?`
-matches one byte and bracket character classes are rejected.
+Dependency layers come from explicit copies, not cache keys. Copy only the
+manifests and lockfiles that select dependencies, run the install step, then
+merge the full source tree with a later copy. BuildKit reuses the install when
+the copied manifests are unchanged, even if the Git revision changed. Keep
+toolchain package selections explicit. Do not put the dependency store
+(for example `/go/pkg/mod`) on a cache mount when the compile must work offline
+on a fresh builder; keep it in the stage. Compiler and download caches such as
+`/root/.npm` or `/root/.cache/go-build` may remain cache mounts.
 
-`cache-key.files` patterns are relative to `work-dir`. BuildKit copies matching
-entries without following symlinks: a selected symlink itself is projected,
-not its target. The target is visible to the step only if it is already in the
-selected toolchain or is separately projected as a selected file in the work
-directory. A pattern with no matches selects no files; it does not add
-unrelated files to the projection.
-For .NET restore, include the solution, all relevant project files, imported
-props/targets, SDK selection and NuGet configuration; retain restore-generated
-assets and the `NUGET_PACKAGES` directory as outputs for later offline-capable
-build steps. Package projection is opt-in and may be omitted when a toolchain's
-package-manager behavior is unsupported. Put only NuGet's HTTP download cache
-on a cache mount. For Yarn, include the manifest, lockfile and Yarn
-configuration, use frozen install, and retain `node_modules` as an output
-rather than relying on the Yarn download cache.
-Use separate restore and compile steps so source-only edits can avoid repeating
-dependency resolution. Keep toolchain package selections and effective build
-variables explicit; narrow `vars` selections when unrelated metadata should not
-invalidate a step.
+## Sources and copies
 
-## File sources
-
-`contents.files` at the top level populates the final image root, and
-`contents.builds[].contents.files` populates that build's filesystem. Both
-accept the same entries. This is a fragment; `BUNDLE_SHA256` must be a
-configured `vars` value:
+`contents.sources` declares named downloads: a pinned `git+https://` Git
+source, a plain HTTPS file, or an HTTPS archive with `extract`. A source is a
+reusable input, not a layer. Source and build names share one namespace.
+Each entry needs `name` and `url`:
 
 ```yaml
 contents:
-  files:
-    - url: https://example.org/release.txt
-      path: /app/release.txt
-    - url: https://example.org/assets.zip
-      extract: zip
-      path: /app/assets
-  builds:
-    - name: app
-      contents:
-        files:
-          - url: https://example.org/bundle.tar.gz
-            checksum: sha256:${BUNDLE_SHA256}
-            extract: tar
-            path: /src/bundle
+  sources:
+    - name: adguardhome-src
+      url: git+https://github.com/AdguardTeam/AdGuardHome.git#${ADGUARDHOME_COMMIT}
+      checksum: ${ADGUARDHOME_COMMIT}
+    - name: bundle
+      url: https://example.org/bundle.tar.gz
+      checksum: sha256:${BUNDLE_SHA256}
+      extract: tar
 ```
 
-- `url`: an HTTPS URL, or a pinned `git+https://` Git source as before.
 - `checksum`: optional for HTTPS sources; 64 hex characters, optionally
   prefixed with `sha256:`. BuildKit verifies it before the bytes are copied or
   extracted, so a mismatch fails the build. Use `sha256:${VAR}` so an empty
@@ -206,16 +188,70 @@ contents:
   By default it is omitted. This option is not valid for HTTPS file sources.
 - `mode`: octal file permissions for a plain HTTPS file, for example `"0755"`.
   Defaults to `0644`; not allowed for Git sources or extracted archives.
-- `path`: without `extract`, the destination file path; it must not already be
-  a directory. With `extract`, the destination directory; archive contents are
-  copied into it and keep their directory layout.
-- `uid` and `gid` set the owner of every copied file, overriding ownership
-  recorded in the archive. They do not change file modes.
 
-Top-level files are applied after runtime packages (or to an empty scratch
-root when none are declared) and before build outputs and explicit runtime
-`paths`. Named builds do not see top-level files. A named build sees its own
-stage sources, and content from other builds only through explicit `imports`.
+Copies move content from a source or build into a filesystem. Use one `copy`
+object per pipeline step, and an ordered list of the same objects under the
+top-level `contents.copy` for runtime files:
+
+```yaml
+contents:
+  copy:
+    - from: backend
+      source: /AdGuardHome
+      target: /usr/bin/AdGuardHome
+      mode: "0755"
+      uid: 0
+      gid: 0
+  builds:
+    - name: backend
+      pipeline:
+        - name: copy Go manifests
+          copy:
+            from: adguardhome-src
+            include: [go.mod, go.sum]  # source defaults to /
+            target: /app
+```
+
+- `from`: a source or build name. For a build, it is that build's final
+  filesystem.
+- `source`: absolute path in `from`. Defaults to `/` for trees, or to the
+  downloaded file for plain HTTPS sources.
+- `target`: absolute non-root path. Directory contents merge into the target;
+  a file source can be renamed by naming a full target filename. For a plain
+  HTTPS file, give the full destination filename: with `link: false`, a
+  target that names an existing directory can yield an internal cbuild-source
+  name instead of your filename.
+- `include` / `exclude`: patterns relative to the selected directory. They
+  preserve nested paths and cannot escape it. Plain HTTPS downloads reject
+  `source`, `include` and `exclude`; they are only valid on trees.
+  A filter can match nothing, so a missing required manifest must be checked
+  by the build rather than assumed.
+- `mode`: quoted octal, for example `"0755"`, matching `paths`. Omitted mode
+  preserves source permissions; an explicit mode overrides the source mode. The
+  mode applies to nested directories as well as files, so choose executable
+  directory modes such as `"0755"` when directories are copied.
+- `uid` / `gid`: numeric owner IDs. Each omitted field defaults to 0. Mode and
+  ownership are applied by BuildKit's native copy options in both link modes;
+  there is no separate `chmod` or `chown` step.
+- `link`: defaults to `true` (Dockerfile `COPY --link` semantics). The copy is
+  prepared on an empty filesystem and merged over the current state, so it can
+  be reused when earlier layers change. Consequence: a linked copy can replace
+  ancestor directory metadata with root-owned `0755`. Use `link: false` when
+  the existing metadata of the target's ancestors matters. A linked copy also
+  cannot follow destination symlinks created by earlier layers; `link: false`
+  copies onto the current state, follows them, and then sees existing paths.
+  Neither mode creates hard links, and later commands are not independent of
+  the merged state. This needs BuildKit's MergeOp support; see the
+  [Dockerfile COPY --link limitations](https://docs.docker.com/reference/dockerfile/#copy---link).
+
+Runtime copies apply after runtime packages and before build outputs, `paths`
+and accounts. Named builds do not see runtime copies. A build sees its own
+stage sources, and content from other builds only through explicit `copy` or
+`imports`.
+
+Variables in `vars` are YAML substitutions only: they are never forwarded to
+build steps. A step that needs a value must pass it explicitly with
+`environment`, which applies to that command only. `runs` stays shell text.
 
 Reproducibility: an unpinned HTTPS URL can change between builds. BuildKit
 owns the fetch, including redirects and its revalidation of unpinned URLs, so
@@ -272,11 +308,29 @@ filesystem; it does not need to be listed in the producer's `outputs`.
 and non-root. Forward references are allowed; cycles are rejected.
 
 The mount is read-only and lasts for one step. Its contents are always cache
-inputs, even with `cache-key.files: []`. Changes outside the imported path
-do not invalidate the consumer through that import. Imports do not check ABI
-compatibility, and symlinks resolve normally in the consumer's filesystem.
-Import targets cannot overlap other mounts, hide the working directory, or
-overlap a selective step's working directory or output sources.
+inputs. Changes outside the imported path do not invalidate the consumer
+through that import. Imports do not check ABI compatibility, and symlinks
+resolve normally in the consumer's filesystem. Import targets cannot overlap
+other mounts or hide the working directory.
+
+## Migrating from `contents.files` and `cache-key`
+
+This revision is breaking. These are rejected:
+
+- `contents.files` at the top level and under `contents.builds[]`. Move
+  downloads to `contents.sources`, then copy them with `copy` (pipeline steps)
+  or the top-level `contents.copy` list.
+- Step `cache-key` and selective step `outputs`, along with names-only
+  manifests and per-step package projection. Use the copy-based dependency
+  layers above, and keep build-level `outputs` for artifacts.
+
+Build-level `outputs`, read-only `imports`, caches, network policy and APK
+handling are unchanged. A runtime copy replaces the equivalent build-level
+output; do not declare both for the same file.
+
+Set `mode` and owners explicitly on copies whose defaults matter. Check
+modes and ownership after the build, especially for copied directories and
+for `link: true` copies that replace ancestor metadata.
 
 ## Named cache mounts
 

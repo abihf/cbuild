@@ -11,19 +11,11 @@ import (
 	"github.com/moby/buildkit/solver/pb"
 )
 
-func TestSelectedRejectsInvalidPackageSelectors(t *testing.T) {
+func TestPackageSelectorRejectsInvalidNames(t *testing.T) {
 	for _, name := range []string{"bad/name", ""} {
-		_, err := Selected(Bootstrap(), nil, nil, []string{name}, "")
-		if err == nil {
-			t.Errorf("Selected accepted package selector %q", name)
+		if err := validatePackageSelector(name); err == nil {
+			t.Errorf("validatePackageSelector accepted package selector %q", name)
 		}
-	}
-}
-
-func TestSelectedRejectsNegativeSelector(t *testing.T) {
-	_, err := Selected(Bootstrap(), nil, nil, []string{"!busybox"}, "")
-	if err == nil || !strings.Contains(err.Error(), "negative selector") {
-		t.Fatalf("Selected error = %v, want negative-selector error", err)
 	}
 }
 
@@ -60,7 +52,7 @@ func httpSources(ops []*pb.Op) []*pb.SourceOp {
 
 func TestFileSourceUnpinnedPlainFileMetadata(t *testing.T) {
 	const url = "https://example.org/release.txt"
-	state, path, err := FileSource(spec.Source{URL: url, Path: "/app/release.txt"})
+	state, path, err := FileSource(spec.Source{URL: url})
 	if err != nil {
 		t.Fatalf("FileSource: %v", err)
 	}
@@ -167,7 +159,6 @@ func TestFileSourceArchiveExtractionIsolation(t *testing.T) {
 				URL:      "https://example.org/assets." + format,
 				Checksum: helloSHA256,
 				Extract:  format,
-				Path:     "/app/assets",
 			})
 			if err != nil {
 				t.Fatalf("FileSource: %v", err)
@@ -229,9 +220,9 @@ func TestFileSourcePathSemantics(t *testing.T) {
 		src  spec.Source
 		want string
 	}{
-		{"plain file", spec.Source{URL: "https://example.org/a.txt", Path: "/app/a.txt"}, "/cbuild-source"},
-		{"tar tree", spec.Source{URL: "https://example.org/a.tar", Extract: "tar", Path: "/app"}, "/"},
-		{"zip tree", spec.Source{URL: "https://example.org/a.zip", Extract: "zip", Path: "/app"}, "/"},
+		{"plain file", spec.Source{URL: "https://example.org/a.txt"}, "/cbuild-source"},
+		{"tar tree", spec.Source{URL: "https://example.org/a.tar", Extract: "tar"}, "/"},
+		{"zip tree", spec.Source{URL: "https://example.org/a.zip", Extract: "zip"}, "/"},
 		{"git tree", spec.Source{URL: "git+https://example.org/repo.git#" + gitCommit}, "/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -16,8 +16,8 @@ import (
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
-// Build loads the request, lowers every named build to LLB, and returns the
-// assembled image root and OCI config to the gateway exporter.
+// Build loads the request, lowers every named source and build to LLB, and returns
+// the assembled image root and OCI config to the gateway exporter.
 func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 	req, err := Load(ctx, gw)
 	if err != nil {
@@ -33,58 +33,37 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 		}
 	}
 
-	// sources memoizes materialized file sources shared by the root and every build.
-	type fileSource struct {
-		state llb.State
-		from  string
-	}
-	sources := make(map[string]fileSource)
-	copySources := func(dst llb.State, files []spec.Source, owner string) (llb.State, error) {
-		for i, source := range files {
-			key := fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%s", source.URL, source.Checksum, source.Extract, source.KeepGitDir, source.Mode)
-			src, ok := sources[key]
-			if !ok {
-				state, from, err := inputs.FileSource(source)
-				if err != nil {
-					return llb.Scratch(), fmt.Errorf("%s files[%d]: %w", owner, i, err)
-				}
-				src = fileSource{state: state, from: from}
-				sources[key] = src
-			}
-			dst = dst.File(llb.Copy(src.state, src.from, source.Path, &llb.CopyInfo{
-				CopyDirContentsOnly: true,
-				CreateDestPath:      true,
-				ChownOpt: &llb.ChownOpt{
-					User:  &llb.UserOpt{UID: source.UID},
-					Group: &llb.UserOpt{UID: source.GID},
-				},
-			}), llb.WithCustomName("cbuild: "+source.URL))
+	// lowered holds every source and every lowered build; copies and imports read from it.
+	lowered := make(map[string]pipeline.Input, len(s.Contents.Sources)+len(s.Contents.Builds))
+	for _, src := range s.Contents.Sources {
+		state, file, err := inputs.FileSource(src)
+		if err != nil {
+			return nil, fmt.Errorf("source %q: %w", src.Name, err)
 		}
-		return dst, nil
-	}
-	root, err = copySources(root, s.Contents.Files, "contents")
-	if err != nil {
-		return nil, err
+		in := pipeline.Input{State: state}
+		if file != "/" {
+			in.File = file
+		}
+		lowered[src.Name] = in
 	}
 
-	results := make(map[string]llb.State, len(s.Contents.Builds))
 	builds := make(map[string]spec.Build, len(s.Contents.Builds))
 	for _, b := range s.Contents.Builds {
 		builds[b.Name] = b
 	}
 	visiting := make(map[string]int, len(builds))
 	var buildStack []string
-	var lowerBuild func(string) (llb.State, error)
-	lowerBuild = func(name string) (llb.State, error) {
-		if result, ok := results[name]; ok {
-			return result, nil
+	var lowerBuild func(string) error
+	lowerBuild = func(name string) error {
+		if _, ok := lowered[name]; ok {
+			return nil
 		}
 		if start, ok := visiting[name]; ok {
-			return llb.Scratch(), fmt.Errorf("import cycle: %s", strings.Join(append(append([]string(nil), buildStack[start:]...), name), " -> "))
+			return fmt.Errorf("build cycle: %s", strings.Join(append(append([]string(nil), buildStack[start:]...), name), " -> "))
 		}
 		b, ok := builds[name]
 		if !ok {
-			return llb.Scratch(), fmt.Errorf("import references missing build %q", name)
+			return fmt.Errorf("reference to missing build %q", name)
 		}
 		visiting[name] = len(buildStack)
 		buildStack = append(buildStack, name)
@@ -92,40 +71,50 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 			delete(visiting, name)
 			buildStack = buildStack[:len(buildStack)-1]
 		}()
-		for _, step := range b.Pipeline {
-			for _, imp := range step.Imports {
-				if _, err := lowerBuild(imp.From); err != nil {
-					return llb.Scratch(), fmt.Errorf("build %q step %q import from %q: %w", b.Name, step.Name, imp.From, err)
-				}
+		for _, dep := range buildDependencies(b) {
+			if _, isBuild := builds[dep]; !isBuild {
+				continue
+			}
+			if err := lowerBuild(dep); err != nil {
+				return fmt.Errorf("build %q: %w", b.Name, err)
 			}
 		}
-		toolchain := inputs.Bootstrap()
+		stage := inputs.Bootstrap()
 		if len(b.Contents.Packages) != 0 {
-			toolchain, err = inputs.Stage(ctx, gw, req.CacheImports, toolchain, s.Contents.Repositories, s.Contents.Keyring, b.Contents.Packages, req.APKRefresh)
+			stage, err = inputs.Stage(ctx, gw, req.CacheImports, stage, s.Contents.Repositories, s.Contents.Keyring, b.Contents.Packages, req.APKRefresh)
 			if err != nil {
-				return llb.Scratch(), fmt.Errorf("prepare build %q packages: %w", b.Name, err)
+				return fmt.Errorf("prepare build %q packages: %w", b.Name, err)
 			}
 		}
-		stage, err := copySources(toolchain, b.Contents.Files, fmt.Sprintf("build %q", b.Name))
+		result, err := pipeline.Lower(stage, b, lowered, s.Image)
 		if err != nil {
-			return llb.Scratch(), err
+			return fmt.Errorf("lower build %q: %w", b.Name, err)
 		}
-		selectToolchain := func(packages []string) (llb.State, error) {
-			return inputs.Selected(toolchain, s.Contents.Repositories, s.Contents.Keyring, packages, req.APKRefresh)
-		}
-		result, err := pipeline.Lower(stage, toolchain, selectToolchain, b, req.Vars, results, s.Image)
-		if err != nil {
-			return llb.Scratch(), fmt.Errorf("lower build %q: %w", b.Name, err)
-		}
-		results[b.Name] = result
-		return result, nil
+		lowered[b.Name] = pipeline.Input{State: result}
+		return nil
 	}
 	for _, b := range s.Contents.Builds {
-		if _, err := lowerBuild(b.Name); err != nil {
+		if err := lowerBuild(b.Name); err != nil {
 			return nil, err
 		}
 	}
 
+	// Runtime copies follow packages and precede build outputs, paths and accounts.
+	for i, c := range s.Contents.Copy {
+		from, ok := lowered[c.From]
+		if !ok {
+			return nil, fmt.Errorf("contents copy %d: unknown source or build %q", i, c.From)
+		}
+		root, err = pipeline.Copy(root, from, c, "cbuild: copy "+c.Target)
+		if err != nil {
+			return nil, fmt.Errorf("contents copy %d: %w", i, err)
+		}
+	}
+
+	results := make(map[string]llb.State, len(s.Contents.Builds))
+	for _, b := range s.Contents.Builds {
+		results[b.Name] = lowered[b.Name].State
+	}
 	root, config, err := image.Assemble(root, results, s, bootstrap)
 	if err != nil {
 		return nil, fmt.Errorf("assemble runtime image: %w", err)
@@ -160,4 +149,18 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 	result.SetRef(ref)
 	result.AddMeta(exptypes.ExporterImageConfigKey, configJSON)
 	return result, nil
+}
+
+// buildDependencies returns the names a build reads from, through copy steps and imports.
+func buildDependencies(b spec.Build) []string {
+	var deps []string
+	for _, step := range b.Pipeline {
+		if step.Copy != nil {
+			deps = append(deps, step.Copy.From)
+		}
+		for _, imp := range step.Imports {
+			deps = append(deps, imp.From)
+		}
+	}
+	return deps
 }

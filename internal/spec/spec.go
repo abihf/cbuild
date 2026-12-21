@@ -35,7 +35,8 @@ type Contents struct {
 	Repositories []string `yaml:"repositories"`
 	Keyring      []string `yaml:"keyring"`
 	Packages     []string `yaml:"packages"`
-	Files        []Source `yaml:"files"`
+	Sources      []Source `yaml:"sources"`
+	Copy         []Copy   `yaml:"copy"`
 	Builds       []Build  `yaml:"builds"`
 }
 type Build struct {
@@ -48,26 +49,38 @@ type Build struct {
 }
 type BuildContents struct {
 	Packages []string `yaml:"packages"`
-	Files    []Source `yaml:"files"`
 }
+
+// Source is a named, pinned input. Placement happens through Copy.
 type Source struct {
+	Name       string `yaml:"name"`
 	URL        string `yaml:"url"`
 	Checksum   string `yaml:"checksum"`
 	Extract    string `yaml:"extract"`
 	KeepGitDir bool   `yaml:"keep-git-dir"`
 	Mode       string `yaml:"mode"`
-	Path       string `yaml:"path"`
-	UID        int    `yaml:"uid"`
-	GID        int    `yaml:"gid"`
+}
+
+// Copy places a source or build's filesystem (or part of it) into the image or stage.
+type Copy struct {
+	From    string   `yaml:"from"`
+	Source  string   `yaml:"source"`
+	Target  string   `yaml:"target"`
+	Include []string `yaml:"include"`
+	Exclude []string `yaml:"exclude"`
+	Mode    string   `yaml:"mode"`
+	UID     int      `yaml:"uid"`
+	GID     int      `yaml:"gid"`
+	Link    *bool    `yaml:"link"`
 }
 type Step struct {
-	Name     string    `yaml:"name"`
-	Runs     string    `yaml:"runs"`
-	Network  bool      `yaml:"network"`
-	Caches   []Cache   `yaml:"caches"`
-	Imports  []Import  `yaml:"imports"`
-	CacheKey *CacheKey `yaml:"cache-key"`
-	Outputs  []Output  `yaml:"outputs"`
+	Name        string            `yaml:"name"`
+	Runs        string            `yaml:"runs"`
+	Copy        *Copy             `yaml:"copy"`
+	Network     bool              `yaml:"network"`
+	Environment map[string]string `yaml:"environment"`
+	Caches      []Cache           `yaml:"caches"`
+	Imports     []Import          `yaml:"imports"`
 }
 type Cache struct {
 	Path string `yaml:"path"`
@@ -77,12 +90,6 @@ type Import struct {
 	From   string `yaml:"from"`
 	Source string `yaml:"source"`
 	Target string `yaml:"target"`
-}
-type CacheKey struct {
-	Files    []string `yaml:"files"`
-	Globs    []string `yaml:"globs"`
-	Vars     []string `yaml:"vars"`
-	Packages []string `yaml:"packages"`
 }
 type Output struct {
 	Source string `yaml:"source"`
@@ -179,22 +186,22 @@ func (s *Spec) validate(allowTemplates bool) error {
 			return fmt.Errorf("invalid port %q", port)
 		}
 	}
-	for _, f := range s.Contents.Files {
-		if err := validateSource(f, allowTemplates); err != nil {
-			return fmt.Errorf("contents file: %w", err)
+	// Source and build names share one namespace, so copies can name either.
+	names := map[string]bool{}
+	for _, src := range s.Contents.Sources {
+		if src.Name == "" || names[src.Name] {
+			return fmt.Errorf("source and build names must be nonempty and unique: %q", src.Name)
+		}
+		names[src.Name] = true
+		if err := validateSource(src, allowTemplates); err != nil {
+			return fmt.Errorf("source %q: %w", src.Name, err)
 		}
 	}
-	buildNames := map[string]bool{}
 	for _, b := range s.Contents.Builds {
-		if b.Name == "" || buildNames[b.Name] {
-			return fmt.Errorf("build names must be nonempty and unique: %q", b.Name)
+		if b.Name == "" || names[b.Name] {
+			return fmt.Errorf("source and build names must be nonempty and unique: %q", b.Name)
 		}
-		buildNames[b.Name] = true
-		for _, f := range b.Contents.Files {
-			if err := validateSource(f, allowTemplates); err != nil {
-				return fmt.Errorf("build %q source: %w", b.Name, err)
-			}
-		}
+		names[b.Name] = true
 		if err := validateEnvironment(b.Environment); err != nil {
 			return err
 		}
@@ -209,57 +216,17 @@ func (s *Spec) validate(allowTemplates bool) error {
 				return fmt.Errorf("build %q step names must be nonempty and unique: %q", b.Name, st.Name)
 			}
 			steps[st.Name] = true
-			for _, c := range st.Caches {
-				if err := absPath(c.Path, allowTemplates); err != nil {
-					return fmt.Errorf("build %q step %q cache path: %w", b.Name, st.Name, err)
-				}
-				if c.ID != "" && !(allowTemplates && interpolation.MatchString(c.ID)) && !cacheID.MatchString(c.ID) {
-					return fmt.Errorf("build %q step %q invalid cache id %q", b.Name, st.Name, c.ID)
-				}
-			}
-			for _, imp := range st.Imports {
-				if imp.From == "" {
-					return fmt.Errorf("build %q step %q import from must be nonempty", b.Name, st.Name)
-				}
-				if imp.From == b.Name {
-					return fmt.Errorf("build %q step %q cannot import from itself", b.Name, st.Name)
-				}
-				if err := absPath(imp.Source, allowTemplates); err != nil {
-					return fmt.Errorf("build %q step %q import source: %w", b.Name, st.Name, err)
-				}
-				if err := absPath(imp.Target, allowTemplates); err != nil {
-					return fmt.Errorf("build %q step %q import target: %w", b.Name, st.Name, err)
-				}
-			}
-			if st.CacheKey == nil && len(st.Outputs) != 0 {
-				return fmt.Errorf("ordinary step %q cannot declare outputs", st.Name)
-			}
-			if k := st.CacheKey; k != nil {
-				for _, v := range k.Vars {
-					if allowTemplates && interpolation.MatchString(v) {
-						continue
-					}
-					if _, ok := s.Vars[v]; !ok {
-						return fmt.Errorf("step %q selects unknown variable %q", st.Name, v)
-					}
-				}
-				for _, p := range k.Files {
-					if err := relPattern(p, allowTemplates); err != nil {
-						return fmt.Errorf("step %q files: %w", st.Name, err)
-					}
-				}
-				for _, p := range k.Globs {
-					if err := pattern(p, allowTemplates); err != nil {
-						return fmt.Errorf("step %q globs: %w", st.Name, err)
-					}
-				}
-				if err := validateOutputs(st.Outputs, allowTemplates); err != nil {
-					return fmt.Errorf("step %q: %w", st.Name, err)
-				}
+			if err := validateStep(b.Name, st, allowTemplates); err != nil {
+				return fmt.Errorf("build %q step %q: %w", b.Name, st.Name, err)
 			}
 		}
 		if err := validateOutputs(b.Outputs, allowTemplates); err != nil {
 			return err
+		}
+	}
+	for i, c := range s.Contents.Copy {
+		if err := validateCopy(c, allowTemplates); err != nil {
+			return fmt.Errorf("contents copy %d: %w", i, err)
 		}
 	}
 	for _, p := range s.Paths {
@@ -287,6 +254,89 @@ func (s *Spec) validate(allowTemplates bool) error {
 	return nil
 }
 
+// validateStep requires exactly one of runs or copy. Run-only fields are
+// rejected on copy steps, and copies cannot read from their own build.
+func validateStep(build string, st Step, allowTemplates bool) error {
+	switch {
+	case st.Runs != "" && st.Copy != nil:
+		return fmt.Errorf("cannot set both runs and copy")
+	case st.Runs == "" && st.Copy == nil:
+		return fmt.Errorf("must set runs or copy")
+	case st.Copy != nil:
+		if st.Network || len(st.Caches) != 0 || len(st.Imports) != 0 || len(st.Environment) != 0 {
+			return fmt.Errorf("copy step cannot set network, caches, imports or environment")
+		}
+		if st.Copy.From == build {
+			return fmt.Errorf("cannot copy from itself")
+		}
+		return validateCopy(*st.Copy, allowTemplates)
+	}
+	if err := validateEnvironment(st.Environment); err != nil {
+		return err
+	}
+	for _, c := range st.Caches {
+		if err := absPath(c.Path, allowTemplates); err != nil {
+			return fmt.Errorf("cache path: %w", err)
+		}
+		if c.ID != "" && !(allowTemplates && interpolation.MatchString(c.ID)) && !cacheID.MatchString(c.ID) {
+			return fmt.Errorf("invalid cache id %q", c.ID)
+		}
+	}
+	for _, imp := range st.Imports {
+		if imp.From == "" {
+			return fmt.Errorf("import from must be nonempty")
+		}
+		if imp.From == build {
+			return fmt.Errorf("cannot import from itself")
+		}
+		if err := absPath(imp.Source, allowTemplates); err != nil {
+			return fmt.Errorf("import source: %w", err)
+		}
+		if err := absPath(imp.Target, allowTemplates); err != nil {
+			return fmt.Errorf("import target: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateCopy checks one copy; source-kind rules (plain files take no filters)
+// need the resolved references and live in Resolve.
+func validateCopy(c Copy, allowTemplates bool) error {
+	if c.From == "" {
+		return fmt.Errorf("copy from must be nonempty")
+	}
+	if err := absPath(c.Target, allowTemplates); err != nil {
+		return fmt.Errorf("copy target: %w", err)
+	}
+	// "/" equals omitting source for trees; plain-file rules reject any source.
+	if c.Source != "" && c.Source != "/" {
+		if err := absPath(c.Source, allowTemplates); err != nil {
+			return fmt.Errorf("copy source: %w", err)
+		}
+	}
+	for _, p := range append(append([]string{}, c.Include...), c.Exclude...) {
+		if err := relPattern(p, allowTemplates); err != nil {
+			return fmt.Errorf("copy filter: %w", err)
+		}
+	}
+	if err := validOwnership(c.UID, c.GID); err != nil {
+		return fmt.Errorf("copy ownership: %w", err)
+	}
+	return validMode(c.Mode, allowTemplates)
+}
+
+// validMode accepts an empty mode (unset) or quoted octal up to 07777.
+func validMode(m string, allowTemplates bool) error {
+	if m == "" || allowTemplates && interpolation.MatchString(m) {
+		return nil
+	}
+	mode, err := strconv.ParseUint(m, 8, 32)
+	if err != nil || mode > 07777 {
+		return fmt.Errorf("invalid mode %q", m)
+	}
+	return nil
+}
+
 func absPath(p string, allowTemplates bool) error {
 	if allowTemplates && interpolation.MatchString(p) {
 		return nil
@@ -301,12 +351,6 @@ func absPath(p string, allowTemplates bool) error {
 // carry an optional SHA-256 checksum and an explicit extract mode. Errors never
 // echo the raw URL, since it may be malformed or carry credentials.
 func validateSource(f Source, allowTemplates bool) error {
-	if err := validOwnership(f.UID, f.GID); err != nil {
-		return fmt.Errorf("ownership: %w", err)
-	}
-	if err := absPath(f.Path, allowTemplates); err != nil {
-		return fmt.Errorf("path: %w", err)
-	}
 	if !(allowTemplates && interpolation.MatchString(f.URL)) {
 		u, err := url.Parse(strings.TrimPrefix(f.URL, "git+"))
 		if err != nil {
@@ -377,7 +421,7 @@ func validateHTTPS(raw string, allowTemplates bool) error {
 }
 func relPattern(p string, allowTemplates bool) error {
 	if p == "" || strings.HasPrefix(p, "/") {
-		return fmt.Errorf("must be a nonempty work-dir-relative pattern: %q", p)
+		return fmt.Errorf("must be a nonempty relative pattern: %q", p)
 	}
 	return pattern(p, allowTemplates)
 }
@@ -479,7 +523,41 @@ func (s *Spec) Resolve(overrides map[string]string) (*Spec, map[string]string, e
 			}
 		}
 	}
+	sources := map[string]Source{}
+	for _, src := range r.Contents.Sources {
+		sources[src.Name] = src
+	}
+	for _, c := range r.Contents.Copy {
+		if err := resolveCopy("contents", c, sources, builds); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, b := range r.Contents.Builds {
+		for _, st := range b.Pipeline {
+			if st.Copy != nil {
+				if err := resolveCopy(fmt.Sprintf("build %q step %q", b.Name, st.Name), *st.Copy, sources, builds); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	}
 	return &r, vars, nil
+}
+
+// resolveCopy checks that from names a source or build. A plain HTTPS file is
+// one file, so it takes no source path or filters.
+func resolveCopy(owner string, c Copy, sources map[string]Source, builds map[string]bool) error {
+	if src, ok := sources[c.From]; ok {
+		plain := !strings.HasPrefix(src.URL, "git+") && src.Extract == ""
+		if plain && (c.Source != "" || len(c.Include) != 0 || len(c.Exclude) != 0) {
+			return fmt.Errorf("%s copy from plain file %q cannot set source, include or exclude", owner, c.From)
+		}
+		return nil
+	}
+	if !builds[c.From] {
+		return fmt.Errorf("%s copy references unknown source or build %q", owner, c.From)
+	}
+	return nil
 }
 
 func expand(s *string, vars map[string]string) error {

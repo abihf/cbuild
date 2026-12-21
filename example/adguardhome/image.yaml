@@ -16,9 +16,23 @@ contents:
   packages:
     - ca-certificates-bundle
 
+  sources:
+    - name: adguardhome-src
+      url: git+https://github.com/AdguardTeam/AdGuardHome.git#${ADGUARDHOME_COMMIT}
+      checksum: ${ADGUARDHOME_COMMIT}
+
+  copy:
+    - from: backend
+      source: /AdGuardHome
+      target: /usr/bin/AdGuardHome
+      mode: "0755"
+      uid: 0
+      gid: 0
+      link: true  # default; independent of runtime packages
+
   builds:
     - name: frontend
-      work-dir: /app/client
+      work-dir: /app/client_v2
       environment:
         SOURCE_DATE_EPOCH: "0"
       contents:
@@ -27,18 +41,28 @@ contents:
           - ca-certificates-bundle
           - nodejs-26
           - npm
-        files:
-          - url: git+https://github.com/AdguardTeam/AdGuardHome.git#${ADGUARDHOME_COMMIT}
-            checksum: ${ADGUARDHOME_COMMIT}
-            path: /app
-            uid: 0
-            gid: 0
       pipeline:
+        - name: copy npm manifests
+          copy:
+            from: adguardhome-src
+            source: /client_v2
+            include: [package.json, package-lock.json]
+            target: /app/client_v2
         - name: install frontend dependencies
           network: true
           caches:
             - path: /root/.npm
           runs: npm ci
+        - name: copy frontend source
+          copy:
+            from: adguardhome-src
+            source: /client_v2
+            target: /app/client_v2  # merge, keeping node_modules
+        - name: copy translation metadata
+          copy:
+            from: adguardhome-src
+            source: /.twosky.json  # imported by client_v2 via ../.twosky.json
+            target: /app/.twosky.json
         - name: build frontend
           runs: npm run build-prod
     - name: backend
@@ -53,18 +77,25 @@ contents:
           - busybox-binsh
           - ca-certificates-bundle
           - go=1.27.4-r0
-        files:
-          - url: git+https://github.com/AdguardTeam/AdGuardHome.git#${ADGUARDHOME_COMMIT}
-            checksum: ${ADGUARDHOME_COMMIT}
-            path: /app
-            uid: 0
-            gid: 0
       pipeline:
+        - name: copy Go manifests
+          copy:
+            from: adguardhome-src
+            include: [go.mod, go.sum]  # source defaults to /
+            target: /app
+        - name: download Go modules
+          network: true
+          runs: go mod download
+        - name: copy backend source
+          copy:
+            from: adguardhome-src
+            exclude: [client_v2]
+            target: /app
         - name: build backend
           caches:
-            - path: /go/pkg/mod
             - path: /root/.cache/go-build
-          network: true
+          environment:
+            ADGUARDHOME_COMMIT: ${ADGUARDHOME_COMMIT}  # version stamping only
           imports:
             - from: frontend
               source: /app/build
@@ -73,11 +104,6 @@ contents:
             version_pkg='github.com/AdguardTeam/AdGuardHome/internal/version'
             ldflags="-s -w -X ${version_pkg}.version=v0.0.0-dev.0+${ADGUARDHOME_COMMIT:0:12} -X ${version_pkg}.channel=development -X ${version_pkg}.committime=${SOURCE_DATE_EPOCH}"
             go build -ldflags "$ldflags" --trimpath -o /AdGuardHome .
-      outputs:
-        - source: /AdGuardHome
-          target: /usr/bin/AdGuardHome
-          uid: 0
-          gid: 0
 
 paths:
   - type: directory

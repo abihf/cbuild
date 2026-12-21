@@ -21,7 +21,6 @@ const APKRefreshArg = "CBUILD_APK_REFRESH"
 
 type Request struct {
 	Spec         *spec.Spec
-	Vars         map[string]string
 	Platform     ocispecs.Platform
 	APKRefresh   string
 	CacheImports []client.CacheOptionsEntry
@@ -55,12 +54,12 @@ func Load(ctx context.Context, gw client.Client) (*Request, error) {
 			args[name] = value
 		}
 	}
-	resolved, vars, err := decoded.Resolve(args)
+	resolved, _, err := decoded.Resolve(args)
 	if err != nil {
 		return nil, fmt.Errorf("resolve build args: %w", err)
 	}
 	return &Request{
-		Spec: resolved, Vars: vars, Platform: platform,
+		Spec: resolved, Platform: platform,
 		APKRefresh: opts["build-arg:"+APKRefreshArg], CacheImports: ui.CacheImports,
 	}, nil
 }

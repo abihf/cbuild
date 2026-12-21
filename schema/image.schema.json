@@ -72,12 +72,6 @@
             "type": "string"
           },
           "type": "array"
-        },
-        "files": {
-          "items": {
-            "$ref": "#/$defs/Source"
-          },
-          "type": "array"
         }
       },
       "additionalProperties": false,
@@ -99,39 +93,6 @@
       "required": [
         "path"
       ]
-    },
-    "CacheKey": {
-      "properties": {
-        "files": {
-          "items": {
-            "type": "string",
-            "pattern": "^(?:\\.|(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+)(?:/(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+))*|(?:[^/][\\s\\S]*)?\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*)$"
-          },
-          "type": "array"
-        },
-        "globs": {
-          "items": {
-            "type": "string",
-            "pattern": "^(?:\\.|/|/?(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+)(?:/(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+))*|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*)$"
-          },
-          "type": "array"
-        },
-        "vars": {
-          "items": {
-            "type": "string",
-            "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]*|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*)$"
-          },
-          "type": "array"
-        },
-        "packages": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "additionalProperties": false,
-      "type": "object"
     },
     "Contents": {
       "properties": {
@@ -155,9 +116,15 @@
           },
           "type": "array"
         },
-        "files": {
+        "sources": {
           "items": {
             "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        },
+        "copy": {
+          "items": {
+            "$ref": "#/$defs/Copy"
           },
           "type": "array"
         },
@@ -170,6 +137,59 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "Copy": {
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^(?:/|/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+)(?:/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+))*|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*|)$"
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^(?:/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+)(?:/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+))*|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*)$"
+        },
+        "include": {
+          "items": {
+            "type": "string",
+            "pattern": "^(?:\\.|(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+)(?:/(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+))*|(?:[^/][\\s\\S]*)?\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*)$"
+          },
+          "type": "array"
+        },
+        "exclude": {
+          "items": {
+            "type": "string",
+            "pattern": "^(?:\\.|(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+)(?:/(?:[^/.\\\\][^/\\\\]*|\\.[^/.\\\\][^/\\\\]*|\\.\\.[^/\\\\]+))*|(?:[^/][\\s\\S]*)?\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*)$"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "type": "string",
+          "pattern": "^(?:0*[0-7]{1,4}|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*|)$"
+        },
+        "uid": {
+          "type": "integer",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "gid": {
+          "type": "integer",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "link": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "from",
+        "target"
+      ]
     },
     "Group": {
       "properties": {
@@ -405,6 +425,10 @@
         }
       ],
       "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
         "url": {
           "type": "string"
         },
@@ -433,53 +457,54 @@
         "mode": {
           "type": "string",
           "pattern": "^(?:0*[0-7]{1,4}|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*|)$"
-        },
-        "path": {
-          "type": "string",
-          "pattern": "^(?:/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+)(?:/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+))*|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*)$"
-        },
-        "uid": {
-          "type": "integer",
-          "maximum": 4294967295,
-          "minimum": 0
-        },
-        "gid": {
-          "type": "integer",
-          "maximum": 4294967295,
-          "minimum": 0
         }
       },
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "url",
-        "path"
+        "name",
+        "url"
       ]
     },
     "Step": {
       "allOf": [
         {
           "if": {
-            "properties": {
-              "outputs": {
-                "type": "array",
-                "minItems": 1
-              }
-            },
+            "properties": {},
             "required": [
-              "outputs"
+              "copy"
             ]
           },
           "then": {
             "properties": {
-              "cache-key": {
-                "type": "object"
+              "network": {
+                "const": false
+              },
+              "caches": {
+                "maxItems": 0
+              },
+              "imports": {
+                "maxItems": 0
+              },
+              "environment": {
+                "maxProperties": 0
               }
-            },
-            "required": [
-              "cache-key"
-            ]
+            }
           }
+        }
+      ],
+      "oneOf": [
+        {
+          "properties": {},
+          "required": [
+            "runs"
+          ]
+        },
+        {
+          "properties": {},
+          "required": [
+            "copy"
+          ]
         }
       ],
       "properties": {
@@ -488,10 +513,24 @@
           "minLength": 1
         },
         "runs": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
+        },
+        "copy": {
+          "$ref": "#/$defs/Copy"
         },
         "network": {
           "type": "boolean"
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]*)$"
+          },
+          "type": "object"
         },
         "caches": {
           "items": {
@@ -502,22 +541,6 @@
         "imports": {
           "items": {
             "$ref": "#/$defs/Import"
-          },
-          "type": "array"
-        },
-        "cache-key": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/CacheKey"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "outputs": {
-          "items": {
-            "$ref": "#/$defs/Output"
           },
           "type": "array"
         }
