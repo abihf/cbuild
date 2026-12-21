@@ -348,6 +348,8 @@ func packageStanzas(r io.Reader) (map[string]string, error) {
 		name, version, checksum = "", "", ""
 	}
 	sc := bufio.NewScanner(r)
+	// Alpine community packages such as rocq have provides lines over 64 KiB.
+	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
 		switch {

@@ -138,6 +138,9 @@ moving repositories, advance the separately named `CBUILD_APK_REFRESH` input,
 for example with `--build-arg CBUILD_APK_REFRESH="$(date +%s)"`; this is separate
 from build metadata and source revision inputs.
 
+Use `python3~3.14` to allow patch updates within Python 3.14 or
+`python3=3.14.11-r0` to require an exact APK version.
+
 APK packages are resolved from the signed repository indexes, then each resolved
 `.apk` is fetched as its own HTTP source keyed by its URL. A refresh changes index
 resolution, so it can select newer package versions and new URLs; archives whose

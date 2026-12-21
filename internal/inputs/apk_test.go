@@ -43,6 +43,14 @@ func (g *fakeGateway) Solve(_ context.Context, _ client.SolveRequest) (*client.R
 	return res, nil
 }
 
+func TestLongProvidesLine(t *testing.T) {
+	index := "P:rocq\nV:1\np:" + strings.Repeat("cmd:tool ", 9000) + "\nC:checksum\n"
+	ids, err := packageStanzas(strings.NewReader(index))
+	if err != nil || ids["rocq=1"] != "checksum" {
+		t.Fatalf("got %v, %v", ids, err)
+	}
+}
+
 // apkIndex returns a gzipped APKINDEX tar holding the given stanzas.
 func apkIndex(t *testing.T, stanzas ...string) []byte {
 	t.Helper()

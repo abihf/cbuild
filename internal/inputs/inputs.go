@@ -73,9 +73,9 @@ func validatePackageSelector(selector string) error {
 	if strings.HasPrefix(name, "!") {
 		return fmt.Errorf("invalid APK package selector %q", selector)
 	}
-	version := ""
-	if i := strings.IndexByte(name, '='); i >= 0 {
-		version, name = name[i+1:], name[:i]
+	if i := strings.IndexAny(name, "=~"); i >= 0 {
+		version := name[i+1:]
+		name = name[:i]
 		if negative || !validPackageVersion(version) {
 			return fmt.Errorf("unsupported APK package version selector %q", selector)
 		}

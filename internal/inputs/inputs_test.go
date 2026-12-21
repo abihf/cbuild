@@ -11,8 +11,13 @@ import (
 	"github.com/moby/buildkit/solver/pb"
 )
 
-func TestPackageSelectorRejectsInvalidNames(t *testing.T) {
-	for _, name := range []string{"bad/name", ""} {
+func TestPackageSelector(t *testing.T) {
+	for _, name := range []string{"python3~3.14", "python3=3.14.11-r0"} {
+		if err := validatePackageSelector(name); err != nil {
+			t.Errorf("validatePackageSelector(%q): %v", name, err)
+		}
+	}
+	for _, name := range []string{"bad/name", "", "python3~", "python3~~3.14", "!python3~3.14"} {
 		if err := validatePackageSelector(name); err == nil {
 			t.Errorf("validatePackageSelector accepted package selector %q", name)
 		}
