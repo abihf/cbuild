@@ -175,3 +175,29 @@ func TestHTTPSSourceTemplates(t *testing.T) {
 		t.Fatal("accepted non-HTTPS URL after templating")
 	}
 }
+
+func TestSourceSBOMFlag(t *testing.T) {
+	const url = "url: https://example.org/release.txt"
+	for _, tc := range []struct {
+		name string
+		item string
+		want bool
+	}{
+		{"true", url + "\nsbom: true", true},
+		{"false", url + "\nsbom: false", false},
+		{"omitted", url, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := decodeAndResolve(httpsSourceSpec(tc.item))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Contents.Sources[0].SBOM; got != tc.want {
+				t.Fatalf("SBOM = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	if _, err := decodeAndResolve(httpsSourceSpec(url + "\nsbom: maybe")); err == nil {
+		t.Fatal("accepted non-boolean sbom value")
+	}
+}

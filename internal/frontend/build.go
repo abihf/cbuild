@@ -148,6 +148,14 @@ func Build(ctx context.Context, gw client.Client) (*client.Result, error) {
 	result := client.NewResult()
 	result.SetRef(ref)
 	result.AddMeta(exptypes.ExporterImageConfigKey, configJSON)
+	// Without marked sources, BuildKit's native processor scans the final image.
+	if req.SBOM != nil {
+		if extras := sbomSources(s.Contents.Sources, lowered); len(extras) > 0 {
+			if err := attachSBOM(ctx, gw, req, root, extras, result); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return result, nil
 }
 

@@ -59,6 +59,7 @@ type Source struct {
 	Extract    string `yaml:"extract"`
 	KeepGitDir bool   `yaml:"keep-git-dir"`
 	Mode       string `yaml:"mode"`
+	SBOM       bool   `yaml:"sbom"`
 }
 
 // Copy places a source or build's filesystem (or part of it) into the image or stage.

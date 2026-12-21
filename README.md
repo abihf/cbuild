@@ -188,6 +188,10 @@ contents:
   By default it is omitted. This option is not valid for HTTPS file sources.
 - `mode`: octal file permissions for a plain HTTPS file, for example `"0755"`.
   Defaults to `0644`; not allowed for Git sources or extracted archives.
+- `sbom`: set to `true` to include this source in an SBOM when the build
+  requests one (see [SBOM for marked sources](#sbom-for-marked-sources)).
+  Omitted and `false` mean the same. Allowed on Git, plain HTTPS file and
+  extracted archive sources, and has no effect unless an SBOM is requested.
 
 Copies move content from a source or build into a filesystem. Use one `copy`
 object per pipeline step, and an ordered list of the same objects under the
@@ -273,6 +277,37 @@ pins.
 This feature needs a frontend built from a checkout that includes it. Use the
 local build in [Test local frontend changes](#test-local-frontend-changes), or
 a registry tag you have verified includes this feature.
+
+### SBOM for marked sources
+
+Request an SBOM with `--sbom=true` or `--attest type=sbom`. The SBOM covers the
+final image root plus each source marked `sbom: true`. A marked source is
+scanned in its materialized form, before any `copy` or build step modifies it,
+so it is fetched even if the final image never uses it. Without an SBOM request,
+nothing is scanned and no SBOM is produced, even for marked sources. With an
+SBOM request but no marked source, only the final image is scanned. Plain files
+and archives are cataloged only as far as the scanner can read them; no package
+is promised for every source.
+
+```yaml
+contents:
+  sources:
+    - name: tools-src
+      url: git+https://github.com/example/tools.git#${TOOLS_COMMIT}
+      sbom: true
+```
+
+```sh
+docker buildx build --platform linux/amd64 \
+  --attest type=sbom \
+  -f image.yaml \
+  --output type=oci,dest=image-oci.tar .
+```
+
+The OCI example needs a builder that supports OCI or attestation export: Docker
+with the containerd image store, or a `docker-container` builder. A registry push
+or another exporter that keeps attestations also works. Classic `--load` into the
+image store cannot keep attestations, so do not use it to inspect the SBOM.
 
 ## Read-only build imports
 

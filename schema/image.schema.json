@@ -457,6 +457,9 @@
         "mode": {
           "type": "string",
           "pattern": "^(?:0*[0-7]{1,4}|[\\s\\S]*\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}[\\s\\S]*|)$"
+        },
+        "sbom": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false,

@@ -24,6 +24,10 @@ type Request struct {
 	Platform     ocispecs.Platform
 	APKRefresh   string
 	CacheImports []client.CacheOptionsEntry
+	// SBOM is the requested scanner, nil when no SBOM was requested.
+	SBOM            *dockerui.SBOM
+	ScannerPlatform ocispecs.Platform
+	ResolveMode     string
 }
 
 // Load reads the YAML named by BuildKit's "filename" frontend option (default
@@ -58,10 +62,18 @@ func Load(ctx context.Context, gw client.Client) (*Request, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve build args: %w", err)
 	}
-	return &Request{
+	req := &Request{
 		Spec: resolved, Platform: platform,
 		APKRefresh: opts["build-arg:"+APKRefreshArg], CacheImports: ui.CacheImports,
-	}, nil
+		SBOM: ui.SBOM, ResolveMode: ui.ImageResolveMode.String(),
+	}
+	if ui.SBOM != nil {
+		if len(ui.BuildPlatforms) == 0 {
+			return nil, fmt.Errorf("sbom request has no build platform")
+		}
+		req.ScannerPlatform = ui.BuildPlatforms[0]
+	}
+	return req, nil
 }
 
 func requestPlatform(opts client.BuildOpts, frontendOpts map[string]string) (ocispecs.Platform, error) {
