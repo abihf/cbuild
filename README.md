@@ -75,6 +75,42 @@ docker buildx build --platform linux/amd64 \
 For containerized or remote builders, publish the development frontend under a
 registry tag the builder can pull and use that tag for `BUILDKIT_SYNTAX`.
 
+## Authoring schema
+
+[`schema/image.schema.json`](schema/image.schema.json) is a JSON Schema
+(Draft 2020-12) for writing `image.yaml`. YAML editors that support schemas,
+such as the YAML Language Server behind VS Code's YAML extension, use it for
+completion and structural checks. Add a schema comment below the `# syntax`
+line in your own file:
+
+```yaml
+# syntax=ghcr.io/abihf/cbuild:1-alpine3.24
+# yaml-language-server: $schema=https://raw.githubusercontent.com/abihf/cbuild/main/schema/image.schema.json
+
+name: My image
+```
+
+For a file at `example/adguardhome/image.yaml`, use the relative path
+`../../schema/image.schema.json` in that modeline instead.
+
+Quote numeric-looking strings so YAML keeps them as strings, such as modes
+(`mode: "0755"`) and values under `vars` (`vars: {UID: "1000"}`). The schema describes
+this canonical form; it does not accept every coercion the Go YAML decoder
+allows.
+
+Regenerate the schema after changing the image spec types:
+
+```sh
+go run ./cmd/cbuild-schema > schema/image.schema.json
+```
+
+The schema checks structure: known keys, required fields, types, common
+patterns, and local conditional rules. It does not resolve `${VAR}` values or
+template expansion. cbuild still checks the final resolved values and
+cross-object rules, such as unique names, import references and cycles, Git
+ref and checksum agreement, cache glob validity, and port ranges. Passing the
+schema does not guarantee that the build will succeed.
+
 ## Cache and repeatability
 
 For CI, export and import a registry result cache with `mode=max` so intermediate
